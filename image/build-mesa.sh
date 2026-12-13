@@ -11,13 +11,16 @@
 #   It only adds libwayland-client0 (~90 KB) to the image.
 # - Installed under /usr (/usr/lib/aarch64-linux-gnu), not /opt: WebKit's bubblewrap sandbox does not expose /opt,
 #   and libgbm looks for its backend (gbm/dri_gbm.so) at the path it was built for.
-# - libglvnd, like Debian's own Mesa (-Dglvnd=enabled): Debian's libegl1, libgles2 and libgl1 are libglvnd
-#   dispatchers (~1 MB together) and other packages link against them (GStreamer's GL library, which WPE needs, links
-#   libGL.so.1 and libEGL.so.1). This package is the vendor behind them: libEGL_mesa.so.0 plus its json in
-#   /usr/share/glvnd/egl_vendor.d/, libgbm.so.1, libgallium and the GBM backend.
+# - libglvnd, like Debian's own Mesa (-Dglvnd=enabled): Debian's libegl1, libgles1, libgles2 and libgl1 are
+#   libglvnd dispatchers (~1 MB together) and other packages link against them (GStreamer's GL library, which
+#   WPE needs, links libGL.so.1 and libEGL.so.1). This package is the vendor behind them: libEGL_mesa.so.0 plus
+#   its json in /usr/share/glvnd/egl_vendor.d/, libgbm.so.1, libgallium and the GBM backend.
 # - The package mesa-freedreno provides and replaces Debian's libegl-mesa0, libgbm1 and libglx-mesa0 (there is no
 #   GLX: no X server on the device) and conflicts with mesa-libgallium and libgl1-mesa-dri, so apt never installs
 #   Debian's Mesa or LLVM next to it, and refuses (instead of pulling them) a package that really needs them.
+# - OpenGL ES 1 is enabled even though applications use ES2/ES3 or desktop OpenGL: GTK 4.18's eglChooseConfig()
+#   does not pass EGL_RENDERABLE_TYPE, and EGL then defaults to ES1. Without ES1 configs GTK reports "No EGL
+#   configuration available" and disables GL. Newer GTK passes the renderable type explicitly.
 #
 # Cross-compiles on Debian 13 x86_64 (or builds natively on arm64). Output: image/parts/mesa-freedreno_<ver>_arm64.deb
 #   ./image/build-mesa.sh            (as a normal user; it never calls sudo)
@@ -45,9 +48,10 @@ case "$VER" in
     *) SUM=${MESA_SHA256:-} ;;
 esac
 [ -n "$SUM" ] || { echo "no known sha256 for Mesa $VER: set MESA_SHA256 (after checking the .sig)" >&2; exit 1; }
-# The revision counts our own changes on one Mesa release (image/mesa-patches/): 26.3.0-2 was the first with 0001
-# (GMEM sizing with MSAA: no more endless loop, no FD_MESA_DEBUG=sysmem needed); 26.3.2-1 carries it too.
-DEBVER=${VER/-rc/\~rc}-${MESA_DEBREV:-1}
+# The revision counts our own changes on one Mesa release (image/mesa-patches/ or build options): 26.3.0-2 was the
+# first with 0001 (GMEM sizing with MSAA: no more endless loop, no FD_MESA_DEBUG=sysmem needed); 26.3.2-1 carries it
+# too; 26.3.2-2 enables ES1 so GTK 4.18's default EGL config query can match.
+DEBVER=${VER/-rc/\~rc}-${MESA_DEBREV:-2}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${PARTS_DIR:-$REPO/image/parts}
 W=${MESA_WORK:-/var/tmp/mesa-freedreno-build}
@@ -110,7 +114,7 @@ rm -rf build stage pkg
 meson setup build "mesa-$VER" "${cross[@]}" \
     --prefix=/usr --libdir=lib/$MA --sysconfdir=/etc --buildtype=release -Db_ndebug=true -Dstrip=true \
     -Dgallium-drivers=freedreno -Dfreedreno-kmds=msm -Dvulkan-drivers= -Dplatforms=wayland \
-    -Degl=enabled -Dgbm=enabled -Dgles1=disabled -Dgles2=enabled -Dopengl=true -Dglx=disabled -Dglvnd=enabled \
+    -Degl=enabled -Dgbm=enabled -Dgles1=enabled -Dgles2=enabled -Dopengl=true -Dglx=disabled -Dglvnd=enabled \
     -Dllvm=disabled -Dshared-llvm=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
     -Dbuild-tests=false -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=enabled \
     -Dgallium-va=disabled -Dvideo-codecs= -Dtools=
@@ -142,7 +146,7 @@ Maintainer: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
 Section: libs
 Priority: optional
 Installed-Size: $(du -sk --exclude=DEBIAN pkg | cut -f1)
-Depends: $deps, libegl1, libgles2
+Depends: $deps, libegl1, libgles1, libgles2
 Provides: libegl-mesa0, libgbm1 (= $DEBVER), libglx-mesa0
 Conflicts: libegl-mesa0, libgbm1, libglx-mesa0, mesa-libgallium, libgl1-mesa-dri
 Replaces: libegl-mesa0, libgbm1, libglx-mesa0, mesa-libgallium, libgl1-mesa-dri

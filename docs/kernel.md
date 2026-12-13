@@ -59,24 +59,29 @@ postmarketOS mirror; only the initramfs is generated on the device by `mkinitfs`
 
 Debian's Mesa pulls LLVM (~450 MB on disk) and drivers for every GPU. `image/build-mesa.sh` builds **Mesa
 26.3.2** with only the freedreno Gallium driver, EGL, GBM and OpenGL ES, without LLVM, X11, Vulkan or video
-acceleration, and packs it as `mesa-freedreno_26.3.2-1_arm64.deb`. The tarball's sha256 is pinned in the script
+acceleration, and packs it as `mesa-freedreno_26.3.2-2_arm64.deb`. The tarball's sha256 is pinned in the script
 (checked against the release signature). The v0.3 release candidates shipped 26.3.0-rc3, v0.3 and v0.4 26.3.0-1, v0.5 26.3.0-2 (the first with our patch).
 
 - **Our patches** in `image/mesa-patches/`, applied in order on top of the release: 0001 counts the depth/stencil
   MSAA samples once when sizing GMEM tiles, which ends the endless loop of
   [known-issues.md](known-issues.md#gpu-and-web-layer) (from v0.5, package revision 2).
 
+- **OpenGL ES 1 configs are enabled** (package revision 26.3.2-2) even though applications use ES2/ES3 or desktop
+  OpenGL: GTK 4.18 calls `eglChooseConfig()` without `EGL_RENDERABLE_TYPE`, and EGL then defaults to ES1. Without
+  ES1 configs GTK reports "No EGL configuration available" and disables GL. Newer GTK passes the renderable type
+  explicitly; ES1 is enabled here for compatibility with Debian 13's GTK, not because the compositor uses ES1.
+
 - **Wayland platform, always on**: WPE WebKit 2.54 (web layer) creates its EGL displays and buffers through it, also
   when drawing off screen. Cost: `libwayland-client0`, ~90 KB.
 - **Under `/usr`**, built for `/usr/lib/aarch64-linux-gnu`: WebKit's bubblewrap sandbox does not expose `/opt`, and
   libgbm looks for its backend (`gbm/dri_gbm.so`) at the path it was built for. Earlier images had Mesa in
   `/opt/mesa-freedreno` with an `ld.so.conf.d` entry; that is gone.
-- **libglvnd, as in Debian**: Debian's `libegl1`, `libgles2` and `libgl1` are libglvnd dispatchers, and other
-  packages link against them (GStreamer's GL library, needed by WPE, links `libGL.so.1` and `libEGL.so.1`). Our Mesa
-  is built with `-Dglvnd=enabled` and is the vendor behind them (`libEGL_mesa.so.0`,
-  `/usr/share/glvnd/egl_vendor.d/50_mesa.json`). The dispatchers cost ~1 MB; the alternative, a non-glvnd
-  `libEGL.so.1` posing as `libegl1`, would still need libglvnd's `libGL.so.1` for GStreamer, and mixing the two
-  dispatch schemes in one process is fragile.
+- **libglvnd, as in Debian**: Debian's `libegl1`, `libgles1`, `libgles2` and `libgl1` are libglvnd dispatchers,
+  and other packages link against them (GStreamer's GL library, needed by WPE, links `libGL.so.1` and `libEGL.so.1`).
+  Our Mesa is built with `-Dglvnd=enabled` and is the vendor behind them (`libEGL_mesa.so.0`,
+  `/usr/share/glvnd/egl_vendor.d/50_mesa.json`). The dispatchers cost ~1 MB (`libgles1` alone is ~226 KB); the
+  alternative, a non-glvnd `libEGL.so.1` posing as `libegl1`, would still need libglvnd's `libGL.so.1` for GStreamer,
+  and mixing the two dispatch schemes in one process is fragile.
 - **The package replaces Debian's Mesa**: `mesa-freedreno` provides `libgbm1` (with its own version, so WPE's
   `libgbm1 (>= 21.3)` is satisfied), `libegl-mesa0` and `libglx-mesa0` (there is no GLX: no X server on the device),
   and conflicts with `mesa-libgallium` and `libgl1-mesa-dri`. apt therefore never installs Debian's Mesa or LLVM next

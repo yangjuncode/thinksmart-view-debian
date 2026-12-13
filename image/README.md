@@ -245,7 +245,7 @@ and the AirPlay runtime are off too).
 
 Three files, no reboot needed for the first, one reboot for the other two:
 
-- the Mesa package: `apt install --no-install-recommends ./mesa-freedreno_26.3.2-1_arm64.deb` (from `build-mesa.sh` or
+- the Mesa package: `apt install --no-install-recommends ./mesa-freedreno_26.3.2-2_arm64.deb` (from `build-mesa.sh` or
   the CI artifact), then restart the programs that draw;
 - `image/rootfs/usr/local/sbin/msm-firmware-loader.sh` and `image/rootfs/usr/local/sbin/thinksmart-audio` to
   `/usr/local/sbin/` (mode 755), keeping the old ones. The firmware loader runs before udev and Wi-Fi needs its

@@ -75,8 +75,9 @@ On the `v0.6` branch, tested on one device as an upgrade in place (not yet as a 
 
 - **Faster boot, 14 s → 11 s**: the firmware loader makes the same links with about 60 processes instead of 500
   (2.4 s → 0.3 s before udev can start), and the audio setup waits for the mixer controls instead of a fixed second.
-- **`mesa-freedreno` 26.3.2-1**: Mesa 26.3.2 (26.3.1 corrected the a505/a506/a510 entries and other a5xx details),
-  with our GMEM patch, which Mesa's main branch still needs.
+- **`mesa-freedreno` 26.3.2-2**: Mesa 26.3.2 (26.3.1 corrected the a505/a506/a510 entries and other a5xx details),
+  with our GMEM patch, which Mesa's main branch still needs, and ES1 configs so Debian 13's GTK 4.18 can choose an
+  EGL configuration.
 - The front camera's device tree patch states its licence (BSD-3-Clause).
 
 ## What's new in v0.5
