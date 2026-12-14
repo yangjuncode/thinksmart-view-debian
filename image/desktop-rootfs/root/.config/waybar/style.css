@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-FileCopyrightText: 2026 Andrea Mattera */
+* {
+  font-family: "WenQuanYi Micro Hei", "DejaVu Sans", sans-serif;
+  font-size: 18px;
+}
+window#waybar {
+  background: rgba(24, 24, 24, 0.88);
+  color: #ffffff;
+}
+#clock, #network {
+  padding: 0 16px;
+}

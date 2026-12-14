@@ -68,6 +68,15 @@ when they are in the parts, `vcnl4000`, the rebuilt `venus-core` and the rebuilt
   your LAN, plus what applications add in `/etc/nftables.d/`; `<hostname>.local` through avahi.
 - **Access**: `ssh root@<device>` with your key; optional root password for a login on the screen with a USB keyboard.
 
+## Touch desktop (optional)
+
+`DESKTOP=1` installs the local touch desktop: labwc, the rofi application grid, waybar, foot, wvkbd, htop, wayvnc on
+localhost, the C launcher watchdog, the display/proximity daemon and the GTK4 settings application. Advanced
+connection editing is available through `nmtui`/`nmcli` in foot instead of the much heavier nm-connection-editor
+dependency chain. `DESKTOP=0` (the default) keeps the headless base system. The desktop layer is installed after
+`mesa-freedreno` so apt cannot pull Debian's Mesa for its `libgbm`/EGL dependencies. See
+[docs/desktop.md](../docs/desktop.md) for the screen policy, volume keys, settings application and build instructions.
+
 ## Web layer (optional)
 
 `WEB=1` in `config.env` installs WPE WebKit 2.54 (`libwpewebkit-2.0-1_*_arm64.deb` from `PARTS_DIR`, built by

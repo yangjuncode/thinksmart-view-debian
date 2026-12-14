@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[zh_CN]=设置
+Comment=Display, keys and Wi-Fi settings
+Comment[zh_CN]=显示、按键和 Wi-Fi 设置
+Exec=/usr/local/bin/thinksmart-settings
+Icon=preferences-system
+Terminal=false
+Categories=Settings;

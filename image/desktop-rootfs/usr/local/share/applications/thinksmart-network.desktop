@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+[Desktop Entry]
+Type=Application
+Name=Wi-Fi Settings
+Name[zh_CN]=Wi-Fi 设置
+Comment=Scan and configure Wi-Fi networks
+Comment[zh_CN]=扫描并配置 Wi-Fi 网络
+Exec=/usr/local/bin/thinksmart-settings --wifi
+Icon=preferences-system-network
+Terminal=false
+Categories=Settings;Network;

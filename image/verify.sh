@@ -13,7 +13,8 @@
 # (CAMERA=1, found from extlinux.conf, the module or the camera DTB): `fdt` instead of `fdtdir`, `cma=` on the command
 # line, the DTBs, the module, libcamera 0.7 from trixie-backports with its software ISP and libcamerasrc (loaded through
 # qemu, libcamera linked to libglvnd's EGL and GLES for the GPU debayer), the trixie-backports source, the dma_heap udev
-# rule, no Debian Mesa pulled by them.
+# rule, no Debian Mesa pulled by them. DESKTOP=1: labwc/rofi/waybar/foot/wayvnc, the two C daemons,
+# the GTK settings program, their services and configuration, and no Debian Mesa pulled by them.
 # Headless boot: dmsetup and the device-mapper udev rules, /boot nofail (fstab generator of the image), and a test
 # device-mapper on p1 (read-only, removed at the end) run through `udevadm test` with the rules of the image and an
 # empty udev database, as after switch_root from the postmarketOS initramfs.
@@ -422,13 +423,90 @@ for s in alsa-restore alsa-state; do
     st=$(enabled "$s"); [ "$st" = masked ] && ok "$s: $st" || no "$s: $st (should be masked)"
 done
 echo "  NetworkManager-wait-online: $(enabled NetworkManager-wait-online)"
-echo "  getty@tty1: $(enabled getty@tty1) (login on the screen)"
+
+echo "-- touch desktop"
+if grep -q '^desktop: labwc/rofi/waybar' "$V/etc/thinksmart-version"; then
+    DESKTOP=1
+    for p in labwc rofi waybar wvkbd foot foot-terminfo ncurses-term htop wayvnc xwayland adwaita-icon-theme \
+             fonts-wqy-microhei libgtk-4-1; do
+        if installed "$p"; then ok "$p $(dpkgq -W -f='${Version}' "$p")"; else no "$p not installed"; fi
+    done
+    for f in /usr/bin/labwc /usr/bin/rofi /usr/bin/waybar /usr/bin/foot /usr/bin/htop /usr/bin/wayvnc \
+             /usr/bin/wvkbd-mobintl /usr/bin/wtype /usr/bin/grim \
+             /usr/local/sbin/thinksmart-launcher-watchdog /usr/local/sbin/thinksmart-screen /usr/local/bin/thinksmart-settings; do
+        check "desktop executable $f" test -x "$V$f"
+    done
+    check "settings zh_CN gettext catalog" test -s "$V/usr/local/share/locale/zh_CN/LC_MESSAGES/thinksmart-settings.mo"
+    for s in thinksmart-labwc thinksmart-screen; do
+        st=$(enabled "$s"); [ "$st" = enabled ] && ok "$s: $st" || no "$s: $st"
+    done
+    [ "$(readlink "$V/etc/systemd/system/default.target")" = /usr/lib/systemd/system/graphical.target ] \
+        && ok "default target graphical" || no "default target is not graphical"
+    st=$(enabled getty@tty1); [ "$st" = masked ] && ok "getty@tty1: masked (labwc owns tty1)" || no "getty@tty1: $st (should be masked)"
+    grep -q '^ExecStart=/usr/bin/dbus-run-session -- /usr/bin/labwc$' "$V/etc/systemd/system/thinksmart-labwc.service" \
+        && grep -q '^EnvironmentFile=-/etc/default/locale$' "$V/etc/systemd/system/thinksmart-labwc.service" \
+        && grep -q '^Restart=always$' "$V/etc/systemd/system/thinksmart-labwc.service" \
+        && ok "thinksmart-labwc.service: labwc on tty1 with a private session bus, restarted" || no "thinksmart-labwc.service"
+    grep -q '^ExecStart=/usr/local/sbin/thinksmart-screen$' "$V/etc/systemd/system/thinksmart-screen.service" \
+        && grep -q '^Restart=on-failure$' "$V/etc/systemd/system/thinksmart-screen.service" \
+        && ok "thinksmart-screen.service: display-only daemon, restarted on failure" || no "thinksmart-screen.service"
+    RC=$V/root/.config/labwc/rc.xml
+    python3 - "$RC" >/dev/null 2>&1 <<'PYXML'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+assert root.tag == "labwc_config"
+assert root.find("./keyboard/keybind[@key='XF86_AudioLowerVolume']") is not None
+assert root.find("./keyboard/keybind[@key='XF86_AudioRaiseVolume']") is not None
+assert root.find("./keyboard/keybind[@key='XF86_AudioMute']") is not None
+assert root.find("./windowRules/windowRule/action").attrib.get("name") == "Maximize"
+PYXML
+    [ $? = 0 ] && ok "labwc rc.xml: windows maximized, default volume-key bindings explicitly cleared" \
+        || no "labwc rc.xml: missing maximize rule or empty volume-key bindings"
+    AS=$V/root/.config/labwc/autostart
+    test -x "$AS" && grep -q '^wayvnc -r 127\.0\.0\.1' "$AS" && grep -q '^/usr/local/sbin/thinksmart-launcher-watchdog' "$AS" \
+        && ok "labwc autostart: waybar, wayvnc remote cursor on localhost, launcher watchdog" || no "labwc autostart"
+    SC=$V/etc/thinksmart/screen.conf
+    grep -q '^idle_timeout_ms=120000$' "$SC" && grep -q '^blank_mode=dpms$' "$SC" \
+        && grep -q '^proximity_enter_raw=55$' "$SC" && grep -q '^proximity_exit_raw=42$' "$SC" \
+        && grep -q '^volume_both_action=home$' "$SC" && ! grep -qE '^volume_(up|down)_action=(brightness|command:.*amixer)' "$SC" \
+        && ok "screen.conf: DPMS-first, proximity thresholds, non-volume three-state key defaults" || no "screen.conf"
+    check "rofi touch theme" test -s "$V/root/.config/rofi/theme.rasi"
+    check "waybar config" test -s "$V/root/.config/waybar/config"
+    check "waybar style" test -s "$V/root/.config/waybar/style.css"
+    check "labwc touch theme" test -s "$V/root/.themes/ts/openbox-3/themerc"
+    for f in thinksmart-settings.desktop thinksmart-htop.desktop thinksmart-keyboard.desktop thinksmart-vim.desktop thinksmart-network.desktop; do
+        check "application launcher $f" test -s "$V/usr/local/share/applications/$f"
+    done
+    grep -q '^Exec=/usr/local/bin/thinksmart-settings --wifi$' "$V/usr/local/share/applications/thinksmart-network.desktop" \
+        && ok "network launcher opens the GTK settings Wi-Fi page" || no "thinksmart-network.desktop does not open thinksmart-settings --wifi"
+    ! installed nm-connection-editor && ok "nm-connection-editor not installed (GTK settings covers Wi-Fi)" \
+        || no "nm-connection-editor installed despite the smaller GTK settings path"
+    [ "$(readlink "$V/usr/share/terminfo/x/xterm-kitty")" = /usr/share/terminfo/k/kitty ] \
+        && ok "terminfo compatibility: xterm-kitty -> kitty" || no "terminfo xterm-kitty compatibility link"
+    m=$(debian_mesa)
+    [ -z "$m" ] && ok "touch desktop without Debian Mesa" || no "Debian Mesa installed with the touch desktop: $m"
+else
+    DESKTOP=0
+    [ ! -e "$V/usr/bin/labwc" ] && [ ! -e "$V/usr/local/sbin/thinksmart-screen" ] && [ ! -e "$V/usr/local/bin/thinksmart-settings" ] \
+        && ok "desktop off: no labwc, screen daemon or settings program" || no "desktop off but desktop programs present"
+    echo "  getty@tty1: $(enabled getty@tty1) (login on the screen)"
+fi
 
 echo "-- system"
 echo "  hostname $(cat "$V/etc/hostname")"
 grep -q "^127.0.1.1[[:space:]]*$(cat "$V/etc/hostname")\$" "$V/etc/hosts" && ok "/etc/hosts" || no "/etc/hosts"
 grep -Eq '^[0-9a-f]{32}$' "$V/etc/machine-id" && ok "machine-id" || no "machine-id"
 echo "  time zone $(readlink "$V/etc/localtime")"
+LC=$(sed -n 's/^LANG=//p' "$V/etc/default/locale" 2>/dev/null | head -1)
+if [ -n "$LC" ]; then
+    if [ "$LC" = C.UTF-8 ] || grep -qxF "$LC UTF-8" "$V/etc/locale.gen"; then
+        ok "locale $LC"
+    else
+        no "locale $LC not enabled in locale.gen"
+    fi
+else
+    no "/etc/default/locale"
+fi
 grep -q '^ssh-' "$V/root/.ssh/authorized_keys" && [ "$(stat -c %a "$V/root/.ssh/authorized_keys")" = 600 ] \
     && ok "root authorized_keys ($(grep -c '^ssh-' "$V/root/.ssh/authorized_keys") keys)" || no "authorized_keys"
 awk -F: '$1=="root"{exit !($2 ~ /^(\$|!)/)}' "$V/etc/shadow" && ok "root password set or locked" || no "root without password"
@@ -516,10 +594,20 @@ else
     no "EGL: Mesa vendor not loaded"; echo "$out" | head -3 | sed 's/^/        /'
 fi
 echo "$out" | grep -q '^gbm ok$' && ok "GLESv2, GBM and its backend dri_gbm.so load" || no "GBM or GLESv2 do not load"
+if [ "$DESKTOP" = 1 ]; then
+    out=$(inside /usr/local/sbin/thinksmart-screen --list 2>&1)
+    echo "$out" | grep -q '^volume_both_action=home$' && echo "$out" | grep -q '^blank_mode=dpms$' \
+        && ok "thinksmart-screen --list runs through qemu" || { no "thinksmart-screen --list"; echo "$out" | head -3 | sed 's/^/        /'; }
+    inside /usr/local/sbin/thinksmart-launcher-watchdog --help >/dev/null 2>&1 \
+        && ok "thinksmart-launcher-watchdog --help runs through qemu" || no "thinksmart-launcher-watchdog --help"
+    inside /usr/local/bin/thinksmart-settings --help >/dev/null 2>&1 \
+        && ok "thinksmart-settings --help runs through qemu" || no "thinksmart-settings --help"
+fi
 libs="libEGL.so.1 libGLESv2.so.2 libEGL_mesa.so.0 libgbm.so.1 gbm/dri_gbm.so"
 [ "$WEB" = 1 ] && libs="$libs libWPEWebKit-2.0.so.1 wpe-webkit-2.0/WPEWebProcess wpe-webkit-2.0/WPENetworkProcess libgstgl-1.0.so.0"
 [ "$CAMERA" = 1 ] && libs="$libs libcamera.so.0.7 libcamera/ipa/ipa_soft_simple.so gstreamer-1.0/libgstlibcamera.so"
 [ "$AIRPLAY" = 1 ] && libs="$libs libplist-2.0.so.4 libdns_sd.so.1 gstreamer-1.0/libgstvideo4linux2.so gstreamer-1.0/libgstvideoparsersbad.so gstreamer-1.0/libgstunixfd.so gstreamer-1.0/libgstlibav.so"
+[ "$DESKTOP" = 1 ] && libs="$libs libgtk-4.so.1 libwayland-client.so.0"
 for f in $libs; do
     nf=$(inside /usr/bin/ldd "/usr/lib/aarch64-linux-gnu/$f" 2>&1 | grep -E 'not found|No such file|not a dynamic')
     [ -z "$nf" ] && ok "ldd $f: every library found" || no "ldd $f: $nf"

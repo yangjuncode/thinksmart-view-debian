@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+[Desktop Entry]
+Type=Application
+Name=Vim
+Name[zh_CN]=Vim
+Comment=Text editor
+Comment[zh_CN]=文本编辑器
+Exec=foot -e vim.tiny
+Icon=accessories-text-editor
+Terminal=false
+Categories=Utility;TextEditor;

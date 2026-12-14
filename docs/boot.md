@@ -111,9 +111,10 @@ change. The `SLOW` branch, forced with a threshold of 0, logged the samples and 
 ## System
 
 Debian 13 trixie arm64, `minbase` + `--no-install-recommends`: systemd, udev, NetworkManager + wpasupplicant,
-OpenSSH, nftables, avahi, ALSA utils + UCM, Python 3.13, DejaVu fonts, dmsetup. No desktop, no PipeWire. GPU: reduced Mesa (freedreno, EGL, GBM,
+OpenSSH, nftables, avahi, ALSA utils + UCM, Python 3.13, DejaVu fonts, dmsetup. Headless by default, no PipeWire. GPU: reduced Mesa (freedreno, EGL, GBM,
 OpenGL ES, no LLVM), the package `mesa-freedreno` in `/usr/lib/aarch64-linux-gnu`, behind Debian's libglvnd
-(`libegl1`, `libgles2`). Optional web layer (`WEB=1`): WPE WebKit 2.54 with bubblewrap. Optional AirPlay runtime
+(`libegl1`, `libgles2`). Optional touch desktop (`DESKTOP=1`): labwc, rofi, waybar, foot, wvkbd, wayvnc on localhost,
+the launcher watchdog, display/proximity daemon and GTK4 settings application ([desktop.md](desktop.md)). Optional web layer (`WEB=1`): WPE WebKit 2.54 with bubblewrap. Optional AirPlay runtime
 (`AIRPLAY=1`): GStreamer base/good/libav plugins and two of the bad ones, libplist, avahi's dns_sd library. Journal
 in RAM (volatile, compressed, at most 64 MB or three days); `/var/tmp` and `/var/log` are tmpfs with 256 MB upper bounds. About
 470 MB used on root without the optional layers, ~1.7 GB of RAM free.

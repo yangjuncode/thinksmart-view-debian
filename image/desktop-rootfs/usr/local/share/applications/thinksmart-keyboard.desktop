@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+[Desktop Entry]
+Type=Application
+Name=Keyboard
+Name[zh_CN]=键盘
+Comment=On-screen keyboard
+Comment[zh_CN]=屏幕键盘
+Exec=wvkbd-mobintl
+Icon=input-keyboard
+Terminal=false
+Categories=Utility;Accessibility;

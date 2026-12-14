@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Andrea Mattera -->
+<labwc_config>
+  <theme>
+    <name>ts</name>
+    <font place="ActiveWindow"><name>WenQuanYi Micro Hei</name><size>16</size></font>
+    <font place="InactiveWindow"><name>WenQuanYi Micro Hei</name><size>16</size></font>
+    <font place="MenuHeader"><name>WenQuanYi Micro Hei</name><size>16</size></font>
+    <font place="MenuItem"><name>WenQuanYi Micro Hei</name><size>16</size></font>
+    <font place="OnScreenDisplay"><name>WenQuanYi Micro Hei</name><size>20</size></font>
+  </theme>
+
+  <!-- Touch appliance: ordinary application windows are always maximized. -->
+  <windowRules>
+    <windowRule identifier="*"><action name="Maximize"/></windowRule>
+  </windowRules>
+
+  <keyboard>
+    <default/>
+    <!-- The volume keys belong to thinksmart-screen's programmable three-state action model. Keep labwc's
+         built-in amixer bindings from changing the ALSA softvol behind the user's back. -->
+    <keybind key="XF86_AudioLowerVolume"/>
+    <keybind key="XF86_AudioRaiseVolume"/>
+    <keybind key="XF86_AudioMute"/>
+  </keyboard>
+
+  <mouse>
+    <default/>
+  </mouse>
+</labwc_config>

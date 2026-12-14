@@ -2,10 +2,10 @@
 
 Run an **ultra-light Debian 13** on the **Lenovo ThinkSmart View** (CD-18781Y, the 8" Teams/Zoom desk display), with
 working **screen, touch, GPU, speaker, microphones, Wi-Fi, sensors and hardware video decoder**. No Android, no
-browser: a clean Linux base with no desktop, for whatever you want to build on it — a voice assistant, a smart-home
-panel, a clock, a kiosk. Two optional layers add what some applications need: a web engine (WPE WebKit) to show web
-pages, and the GStreamer runtime of an AirPlay receiver (UxPlay) for music and screen mirroring; a third one turns on
-the front camera.
+browser: a clean Linux base, headless by default, for whatever you want to build on it — a voice assistant, a
+smart-home panel, a clock, a kiosk. Two optional layers add what some applications need: a web engine (WPE WebKit) to
+show web pages, and the GStreamer runtime of an AirPlay receiver (UxPlay) for music and screen mirroring; other
+optional layers turn on the front camera or a small local touch desktop.
 
 <p align="center"><img src="docs/images/thinksmart-view.png" width="720" alt="A ThinkSmart View in landscape showing fastfetch: Debian GNU/Linux 13 (trixie) aarch64, kernel 7.1.3-msm8953, GPU freedreno FD506"></p>
 <p align="center"><sub>The ThinkSmart View running this system: the real <code>fastfetch</code> output (v0.1, no application
@@ -20,7 +20,7 @@ running). This project is not affiliated with or endorsed by Lenovo; ThinkSmart 
 [<img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-m0s4ik-FFDD00?logo=buymeacoffee&logoColor=black">](https://buymeacoffee.com/m0s4ik)
 
 <a href="#built-on-it">Built on it</a> | <a href="docs/install.md">Installation guide 🚀</a> | <a href="docs/hardware.md">Hardware</a> |
-<a href="docs/flashing.md">Flashing over EDL</a> | <a href="docs/known-issues.md">Known issues</a>
+<a href="docs/desktop.md">Touch desktop</a> | <a href="docs/flashing.md">Flashing over EDL</a> | <a href="docs/known-issues.md">Known issues</a>
 
 **⭐ If you have one of these devices gathering dust, give it a second life, and star the repo if it helps!**
 

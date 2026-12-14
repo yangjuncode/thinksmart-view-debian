@@ -37,6 +37,7 @@ Flashing over EDL can make the device unbootable, and only the full backup bring
 | `AIRPLAY=1` in `config.env` | optional GStreamer runtime for an AirPlay receiver built on UxPlay (Debian packages only) |
 | `image/config.env.example` | every setting, with comments; copy to `image/config.env` |
 | `image/rootfs/` | files copied into the image |
+| `docs/desktop.md`, `desktop/`, `image/desktop-rootfs/` | optional `DESKTOP=1` touch desktop, C daemons and GTK settings |
 | `driver/tas5782m/` | speaker driver (GPL-2.0-only), its build recipe and `install-module.sh` |
 | `driver/vcnl4000/` | optional light sensor module: recipe for the upstream driver, built out of tree |
 | `driver/venus/` | optional video decoder core: kernel source + `hfi_parser.patch`, built out of tree |
@@ -55,6 +56,7 @@ Flashing over EDL can make the device unbootable, and only the full backup bring
 # optional, v0.5: q6asm.ko + q6asm-dai.ko (both, driver/q6asm/README.md), also to image/parts/
 # optional, CAMERA=1: s5kc505a.ko + apq8053-lenovo-cd-18781y-camera.dtb (driver/s5kc505a/README.md or CI artifacts)
 ./image/build-mesa.sh                            # reduced Mesa for the GPU -> image/parts/mesa-freedreno_*_arm64.deb
+./desktop/build.sh                               # optional DESKTOP=1: cross-build the C desktop programs
 /sbin/modinfo image/parts/snd-soc-tas5782m.ko    # vermagic "7.1.3-msm8953 SMP preempt mod_unload aarch64"
                                                  # and parm volume_mode + standby_ms
 cp image/config.env.example image/config.env     # the person fills in Wi-Fi, ssh key; SYSTEM_SECTORS from edl printgpt
@@ -106,6 +108,12 @@ nmcli -t -f GENERAL.STATE dev show wlan0  # 100 (connected)
   it did not boot. EDL is the tested way back; lk2nd's `fastboot boot` is not tried yet.
 - `verify.sh` needs `systemctl`, `udevadm`, `dmsetup` and `nft` on the build machine (`build.sh` installs them); run on
   its own without them it stops and names what is missing.
+- Desktop packages must stay in the post-Mesa `DESKTOP_PACKAGES` step, not in the first `PACKAGES` batch: their
+  libgbm/EGL dependencies must resolve to `mesa-freedreno`. Do not re-add `nm-connection-editor` casually; its
+  `polkit-1-auth-agent` alternative can otherwise make apt choose `ukui-polkit` and pull a large Qt/OpenCV stack.
+  Ordinary Wi-Fi is in the GTK settings program, advanced editing is `nmtui`/`nmcli`.
+- The empty labwc `XF86_AudioLowerVolume`/`XF86_AudioRaiseVolume`/`XF86_AudioMute` keybind entries are deliberate:
+  they clear labwc's built-in `amixer` bindings so the programmable volume keys do not change ALSA softvol.
 - More in [docs/known-issues.md](docs/known-issues.md).
 
 ## Before committing

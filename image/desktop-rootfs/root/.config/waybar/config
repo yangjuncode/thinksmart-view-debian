@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Andrea Mattera
+{
+  "layer": "top",
+  "position": "top",
+  "height": 42,
+  "modules-center": ["clock"],
+  "modules-right": ["network"],
+  "clock": {
+    "format": "{:%H:%M}",
+    "tooltip-format": "{:%Y-%m-%d %A}"
+  },
+  "network": {
+    "format-wifi": "{essid} {signalStrength}%",
+    "format-disconnected": "offline",
+    "on-click": "/usr/local/bin/thinksmart-settings --wifi",
+    "tooltip": false
+  }
+}

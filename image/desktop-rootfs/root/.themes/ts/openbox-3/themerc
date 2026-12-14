@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Touch-sized window controls for labwc's Openbox theme reader.
+window.titlebar.padding.height: 10
+window.button.width: 48
+window.button.height: 48
+window.button.spacing: 8

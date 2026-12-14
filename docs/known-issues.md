@@ -150,6 +150,20 @@
   [driver/vcnl4000](../driver/vcnl4000/README.md)). Reliable for "a hand in front of the screen", not for "someone in
   the room". With the driver's own defaults it reads 0.
 
+## Touch desktop
+
+- The display service only blanks the panel; it never powers off or suspends the device. Use `wlopm --on "*"` (or ssh
+  with `XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-0`) if it is off and input does not wake it.
+- labwc has built-in media-key bindings that call `amixer sset Master ...`; on this device that is the ALSA softvol
+  control, not the amplifier's hardware volume. The desktop image clears those bindings in `rc.xml`. Do not remove the
+  empty `XF86_AudioLowerVolume`/`XF86_AudioRaiseVolume`/`XF86_AudioMute` entries if the volume keys are used for Home
+  or other appliance actions.
+- Debian's rofi is an X11 client and runs through labwc's XWayland support. Its keyboard grabs are normal for an
+  application launcher; do not treat them as a stuck touch screen.
+- The FT8201 panel variant may lose touch when the panel itself is power-managed ([hardware.md](hardware.md)); if
+  that happens on such a unit, use `blank_mode=backlight` in `/etc/thinksmart/screen.conf` until the panel driver is
+  patched.
+
 ## Camera
 
 - The camera does not change boot time: about 14 s with it as without it (13.1 s on the first boot of a written

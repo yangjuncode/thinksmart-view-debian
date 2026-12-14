@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# labwc on tty1. This is the only local login path of the touch desktop; ssh and system services do not depend on it.
+[Unit]
+Description=ThinkSmart View labwc touch desktop
+After=systemd-user-sessions.service thinksmart-audio.service thinksmart-light.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+
+[Service]
+Type=simple
+User=root
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+EnvironmentFile=-/etc/default/locale
+Environment=XDG_RUNTIME_DIR=/run/user/0
+Environment=WAYLAND_DISPLAY=wayland-0
+Environment=GTK_A11Y=none
+ExecStart=/usr/bin/dbus-run-session -- /usr/bin/labwc
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=graphical.target

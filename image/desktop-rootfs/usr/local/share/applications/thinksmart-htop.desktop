@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+[Desktop Entry]
+Type=Application
+Name=Htop
+Name[zh_CN]=进程查看器
+Comment=Interactive process viewer
+Comment[zh_CN]=交互式进程查看器
+Exec=foot -e htop
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;

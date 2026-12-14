@@ -40,6 +40,7 @@ CONFIG=${1:-$REPO/image/config.env}
 
 DEVICE_HOSTNAME=${DEVICE_HOSTNAME:-thinksmart}
 TIMEZONE=${TIMEZONE:-Etc/UTC}
+LOCALE=${LOCALE:-C.UTF-8}
 WIFI_COUNTRY=${WIFI_COUNTRY:-}
 WIFI_MAC=${WIFI_MAC:-}
 ROOT_PASSWORD=${ROOT_PASSWORD:-}
@@ -51,6 +52,7 @@ CUSTOMIZE=${CUSTOMIZE:-}
 WEB=${WEB:-0}
 AIRPLAY=${AIRPLAY:-0}
 CAMERA=${CAMERA:-0}
+DESKTOP=${DESKTOP:-0}
 DEBIAN_MIRROR=${DEBIAN_MIRROR:-http://deb.debian.org/debian}
 cd "$REPO"
 P=$(cd "${PARTS_DIR:-image/parts}" && pwd)
@@ -60,6 +62,7 @@ R=$W/chroot
 M=$W/mnt
 OUT=$W/out
 FS=$REPO/image/rootfs
+DFS=$REPO/image/desktop-rootfs
 KVER=7.1.3-msm8953
 P1_START=2048; P1_SECTORS=497664
 P2_START=499712
@@ -106,6 +109,13 @@ CAMERA_PACKAGES="gstreamer1.0-tools"
 # debayer, e.g. SupplementaryGroups=video render in its unit; the image adds no user to them.
 CAMERA_UDEV_RULE=etc/udev/rules.d/70-camera-dma-heap.rules
 CAMERA_SOURCES=etc/apt/sources.list.d/debian-backports.sources
+# DESKTOP=1: the local touch desktop and its small administration tools. These are installed after mesa-freedreno,
+# never in the first package batch, because wayvnc and GTK depend on libgbm/libEGL and apt must see our Mesa's Provides
+# instead of pulling Debian's Mesa. rofi is the X11 launcher through XWayland (labwc depends on xwayland). foot-terminfo
+# and ncurses-term make top/htop/ssh clients work with the terminal types used on the device.
+DESKTOP_PACKAGES="labwc rofi waybar wvkbd foot foot-terminfo ncurses-term htop wayvnc adwaita-icon-theme
+  fonts-wqy-microhei libgtk-4-1 wtype grim"
+
 # dmsetup: udev rules of device-mapper (55-dm.rules, 60-persistent-storage-dm.rules). /boot and the root file system
 # are device-mapper devices (kpartx in the initramfs): without them, no /dev/disk/by-uuid for /boot and emergency mode
 # at boot. The postmarketOS initramfs also needs rootfs/etc/udev/rules.d/54-dm-initramfs.rules (docs/boot.md).
@@ -180,6 +190,13 @@ case "$CAMERA" in
             { echo "$P/$CAMERA_DTB is not the one in driver/s5kc505a/dtb.sha256: rebuild it (driver/s5kc505a)" >&2; exit 1; }
         PACKAGES="$PACKAGES v4l-utils" ;;
     *)  echo "CAMERA must be 0 or 1" >&2; exit 1 ;;
+esac
+case "$DESKTOP" in
+    0|"") DESKTOP=0 ;;
+    1)  for f in thinksmart-launcher-watchdog thinksmart-screen thinksmart-settings thinksmart-settings.zh_CN.mo; do
+            [ -s "$P/$f" ] || { echo "DESKTOP=1 but no $P/$f: build it with desktop/build.sh" >&2; exit 1; }
+        done ;;
+    *)  echo "DESKTOP must be 0 or 1" >&2; exit 1 ;;
 esac
 for f in boot.tar modules-$KVER.tar firmware.tar ucm.tar snd-soc-tas5782m.ko; do
     [ -s "$P/$f" ] || { echo "missing $P/$f (see docs/kernel.md)" >&2; exit 1; }
@@ -282,6 +299,12 @@ in_chroot apt-get install -y -q --no-install-recommends $PACKAGES
 # libgbm1 and libegl-mesa0, so neither this nor anything installed later pulls Debian's Mesa and LLVM.
 cp "$MESA_DEB" "$R/tmp/"
 in_chroot apt-get install -y -q --no-install-recommends "/tmp/$(basename "$MESA_DEB")"
+if [ "$DESKTOP" = 1 ]; then
+    # after mesa-freedreno: wayvnc/GTK must resolve libgbm/libEGL through it, never through Debian's Mesa
+    step "touch desktop (labwc, rofi, waybar, terminal and tools)"
+    # shellcheck disable=SC2086
+    in_chroot apt-get install -y -q --no-install-recommends $DESKTOP_PACKAGES
+fi
 if [ "$WEB" = 1 ]; then
     # web layer: WPE WebKit and what apt pulls with it (bubblewrap and xdg-dbus-proxy for its sandbox, GStreamer,
     # ICU, libsoup, glib-networking, libglvnd's libgl1 for GStreamer's GL library); nothing when WEB=0
@@ -351,6 +374,9 @@ umount "$R/var/cache/apt/archives"
 # --- configuration files -------------------------------------------------------------------------------------------
 step "configuration"
 (cd "$FS" && find . -type f ! -name '*.in' | while read -r f; do install_file "$f" "$R/${f#./}"; done)
+if [ "$DESKTOP" = 1 ]; then
+    (cd "$DFS" && find . -type f | while read -r f; do install_file "$f" "$R/${f#./}"; done)
+fi
 sed -e "s/@BOOT_UUID@/$BOOT_UUID/; s/@ROOT_UUID@/$ROOT_UUID/" "$FS/etc/fstab.in" > "$R/etc/fstab"
 sed -e "s|@LAN_V4@|{ $LAN_V4 }|; s|@LAN_V6@|{ $LAN_V6 }|; s|@LAN_TCP_PORTS@|{ $(echo "$LAN_TCP_PORTS" | sed 's/[ ,]\{1,\}/, /g') }|g" "$FS/etc/nftables.conf.in" > "$R/etc/nftables.conf"
 chmod 0755 "$R/etc/nftables.conf"
@@ -360,6 +386,15 @@ mkdir -p "$R/etc/nftables.d"
 mkdir -p "$R/etc/systemd/system-generators"
 ln -sf /dev/null "$R/etc/systemd/system-generators/systemd-gpt-auto-generator"
 [ -e "$R/usr/share/zoneinfo/$TIMEZONE" ] || { echo "unknown TIMEZONE $TIMEZONE" >&2; exit 1; }
+case "$LOCALE" in
+    ""|*[!A-Za-z0-9_.@-]*) echo "invalid LOCALE $LOCALE" >&2; exit 1 ;;
+esac
+printf 'LANG=%s\n' "$LOCALE" > "$R/etc/default/locale"
+if [ "$LOCALE" != C.UTF-8 ]; then
+    grep -qxF "$LOCALE UTF-8" "$R/usr/share/i18n/SUPPORTED" || { echo "unknown UTF-8 LOCALE $LOCALE" >&2; exit 1; }
+    grep -qxF "$LOCALE UTF-8" "$R/etc/locale.gen" || echo "$LOCALE UTF-8" >> "$R/etc/locale.gen"
+    in_chroot locale-gen >/dev/null
+fi
 ln -sf "/usr/share/zoneinfo/$TIMEZONE" "$R/etc/localtime"
 echo "$TIMEZONE" > "$R/etc/timezone"
 echo "$DEVICE_HOSTNAME" > "$R/etc/hostname"
@@ -523,8 +558,23 @@ tar -xf "$P/ucm.tar" -C "$R/usr/share/alsa/ucm2" --no-same-owner
 # --- services ------------------------------------------------------------------------------------------------------
 step "services"
 # thinksmart-boot-report: one journal line per boot (time, CPU speed), details when a boot is slow (docs/boot.md)
-in_chroot systemctl enable NetworkManager ssh systemd-timesyncd nftables avahi-daemon msm-firmware-loader \
-    thinksmart-audio thinksmart-light thinksmart-boot-report thinksmart-boot-report-done thinksmart-zram
+SERVICES="NetworkManager ssh systemd-timesyncd nftables avahi-daemon msm-firmware-loader
+    thinksmart-audio thinksmart-light thinksmart-boot-report thinksmart-boot-report-done thinksmart-zram"
+[ "$DESKTOP" = 0 ] || SERVICES="$SERVICES thinksmart-labwc thinksmart-screen"
+# shellcheck disable=SC2086
+in_chroot systemctl enable $SERVICES
+if [ "$DESKTOP" = 1 ]; then
+    install -m 0755 "$P/thinksmart-launcher-watchdog" "$R/usr/local/sbin/thinksmart-launcher-watchdog"
+    install -m 0755 "$P/thinksmart-screen" "$R/usr/local/sbin/thinksmart-screen"
+    install -m 0755 "$P/thinksmart-settings" "$R/usr/local/bin/thinksmart-settings"
+    mkdir -p "$R/usr/local/share/locale/zh_CN/LC_MESSAGES"
+    install -m 0644 "$P/thinksmart-settings.zh_CN.mo" "$R/usr/local/share/locale/zh_CN/LC_MESSAGES/thinksmart-settings.mo"
+    in_chroot systemctl set-default graphical.target
+    in_chroot systemctl mask getty@tty1.service
+    # foot used to expose xterm-kitty to applications; ncurses-term only has kitty. Keep the compatibility link.
+    mkdir -p "$R/usr/share/terminfo/x"
+    ln -sf /usr/share/terminfo/k/kitty "$R/usr/share/terminfo/x/xterm-kitty"
+fi
 in_chroot systemctl disable NetworkManager-wait-online.service 2>/dev/null || true
 # mixer state is set by thinksmart-audio only: alsactl must not restore a saved volume (or 0) afterwards
 in_chroot systemctl mask alsa-restore.service alsa-state.service
@@ -555,6 +605,7 @@ repository: $COMMIT
 Debian: $(cat "$R/etc/debian_version") arm64 (systemd $(in_chroot dpkg-query -W -f='${Version}' systemd))
 kernel: $KVER (postmarketOS linux-postmarketos-qcom-msm8953, frozen), postmarketOS initramfs
 Mesa: $(in_chroot dpkg-query -W -f='${Version}' mesa-freedreno) (mesa-freedreno, freedreno only, libglvnd vendor)
+desktop: $([ "$DESKTOP" = 1 ] && echo "labwc/rofi/waybar (DESKTOP=1)" || echo off)
 web layer: $([ "$WEB" = 1 ] && in_chroot dpkg-query -W -f='WPE WebKit ${Version}' libwpewebkit-2.0-1 || echo off)
 AirPlay runtime: $([ "$AIRPLAY" = 1 ] && in_chroot dpkg-query -W -f='GStreamer ${Version}' libgstreamer1.0-0 || echo off)
 ${EXTRA:-customization: none}

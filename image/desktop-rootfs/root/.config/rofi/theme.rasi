@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-FileCopyrightText: 2026 Andrea Mattera */
+configuration {
+  font: "WenQuanYi Micro Hei 18";
+  show-icons: true;
+  icon-theme: "Adwaita";
+  display-drun: "Applications";
+  drun-display-format: "{name}";
+}
+
+window {
+  width: 96%;
+  height: 92%;
+  location: center;
+  anchor: center;
+  fullscreen: false;
+}
+
+mainbox {
+  padding: 24px;
+  spacing: 18px;
+  children: [ inputbar, listview ];
+}
+
+inputbar {
+  padding: 14px;
+  children: [ prompt, entry ];
+}
+
+listview {
+  columns: 3;
+  lines: 5;
+  spacing: 16px;
+  cycle: false;
+}
+
+element {
+  orientation: vertical;
+  padding: 14px;
+}
+
+element-icon {
+  size: 64px;
+}
+
+element-text {
+  horizontal-align: 0.5;
+  vertical-align: 0.5;
+}

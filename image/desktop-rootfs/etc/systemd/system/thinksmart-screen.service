@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Display-only power/brightness/proximity daemon. It must never suspend or power off the system.
+[Unit]
+Description=ThinkSmart View screen, proximity and volume-key daemon
+After=thinksmart-labwc.service thinksmart-light.service
+Wants=thinksmart-labwc.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/thinksmart-screen
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=graphical.target

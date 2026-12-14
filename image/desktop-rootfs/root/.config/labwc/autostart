@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# The launcher watchdog owns the rofi grid: starting rofi here too can race it because rofi is not a
+# foreign-toplevel window. wayvnc listens on localhost by default; use ssh forwarding for remote access.
+waybar >/dev/null 2>&1 &
+wayvnc -r 127.0.0.1 >/dev/null 2>&1 &
+/usr/local/sbin/thinksmart-launcher-watchdog >/dev/null 2>&1 &
