@@ -111,6 +111,7 @@ struct state {
 
     struct input_device inputs[MAX_INPUT_DEVICES];
     int input_count;
+    long long next_input_scan_ms;
     bool key_up_pressed;
     bool key_down_pressed;
     bool key_combo_triggered;
@@ -955,6 +956,7 @@ static bool keyboard_like(const unsigned long *keybits)
 
 static void scan_input_devices(struct state *state)
 {
+    state->next_input_scan_ms = now_ms() + 3000;
     DIR *dir = opendir("/dev/input");
     struct dirent *entry;
     if (!dir)
@@ -970,6 +972,11 @@ static void scan_input_devices(struct state *state)
         if (strncmp(entry->d_name, "event", 5) != 0)
             continue;
         if (snprintf(path, sizeof(path), "/dev/input/%s", entry->d_name) >= (int)sizeof(path))
+            continue;
+        int i = 0;
+        while (i < state->input_count && strcmp(path, state->inputs[i].path))
+            i++;
+        if (i < state->input_count)
             continue;
         fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0)
@@ -1005,19 +1012,19 @@ static void scan_input_devices(struct state *state)
     closedir(dir);
 }
 
-static void process_input_device(struct state *state, struct input_device *device)
+static bool process_input_device(struct state *state, struct input_device *device)
 {
     struct input_event events[16];
     for (;;) {
         ssize_t len = read(device->fd, events, sizeof(events));
         ssize_t count;
         if (len < 0) {
-            if (errno != EAGAIN && errno != EWOULDBLOCK)
-                return;
-            break;
+            if (errno == EINTR)
+                continue;
+            return errno == EAGAIN || errno == EWOULDBLOCK;
         }
-        if (len == 0 || len % (ssize_t)sizeof(events[0]) != 0)
-            break;
+        if (!len || len % (ssize_t)sizeof(events[0]))
+            return false;
         count = len / (ssize_t)sizeof(events[0]);
         for (ssize_t i = 0; i < count; i++) {
             struct input_event *event = &events[i];
@@ -1041,6 +1048,28 @@ static void process_input_device(struct state *state, struct input_device *devic
             }
         }
     }
+}
+
+static void dispatch_inputs(struct state *state, const struct pollfd *fds)
+{
+    int kept = 0;
+    for (int i = 0; i < state->input_count; i++) {
+        struct input_device *device = &state->inputs[i];
+        short events = fds[i].revents;
+        if ((events & (POLLERR | POLLHUP | POLLNVAL)) ||
+            ((events & POLLIN) && !process_input_device(state, device))) {
+            close(device->fd);
+            if (device->volume_up || device->volume_down) {
+                state->key_up_pressed = state->key_down_pressed = false;
+                state->key_combo_triggered = false;
+            }
+            continue;
+        }
+        if (kept != i)
+            state->inputs[kept] = *device;
+        kept++;
+    }
+    state->input_count = kept;
 }
 
 static void poll_proximity(struct state *state, long long now)
@@ -1111,7 +1140,7 @@ static void update_deadline(long long *deadline, long long value)
 
 static int compute_timeout_ms(struct state *state, long long now)
 {
-    long long deadline = NO_DEADLINE;
+    long long deadline = state->next_input_scan_ms;
     long long blank_at;
     long long remaining;
     if (state->config.proximity_enabled)
@@ -1135,6 +1164,8 @@ static int compute_timeout_ms(struct state *state, long long now)
 static void process_timers(struct state *state)
 {
     long long now = now_ms();
+    if (now >= state->next_input_scan_ms)
+        scan_input_devices(state);
     if (state->config.proximity_enabled && now >= state->next_proximity_ms) {
         poll_proximity(state, now);
         state->next_proximity_ms = now + (state->blanked ? PROXIMITY_OFF_MS : PROXIMITY_ON_MS);
@@ -1205,8 +1236,6 @@ static int event_loop(struct state *state)
         struct pollfd fds[1 + MAX_INPUT_DEVICES];
         int timeout;
         int result;
-        int input_indices[MAX_INPUT_DEVICES];
-        int input_fd_count = 0;
 
         while (wl_display_prepare_read(state->display) != 0) {
             if (wl_display_dispatch_pending(state->display) < 0)
@@ -1221,15 +1250,11 @@ static int event_loop(struct state *state)
         fds[0].events = POLLIN;
         fds[0].revents = 0;
         for (int i = 0; i < state->input_count; i++) {
-            input_indices[input_fd_count] = i;
-            fds[1 + input_fd_count].fd = state->inputs[i].fd;
-            fds[1 + input_fd_count].events = POLLIN;
-            fds[1 + input_fd_count].revents = 0;
-            input_fd_count++;
+            fds[1 + i] = (struct pollfd){ .fd = state->inputs[i].fd, .events = POLLIN };
         }
         timeout = compute_timeout_ms(state, now_ms());
         do {
-            result = poll(fds, (nfds_t)(1 + input_fd_count), timeout);
+            result = poll(fds, (nfds_t)(1 + state->input_count), timeout);
         } while (result < 0 && errno == EINTR && !reload_pending && !quit_pending);
 
         if (result < 0 && errno != EINTR) {
@@ -1249,12 +1274,8 @@ static int event_loop(struct state *state)
         if (wl_display_dispatch_pending(state->display) < 0)
             return -1;
 
-        if (result > 0) {
-            for (int i = 0; i < input_fd_count; i++) {
-                if (fds[1 + i].revents & POLLIN)
-                    process_input_device(state, &state->inputs[input_indices[i]]);
-            }
-        }
+        if (result > 0)
+            dispatch_inputs(state, fds + 1);
         if (reload_pending) {
             reload_pending = 0;
             reload_config(state);
