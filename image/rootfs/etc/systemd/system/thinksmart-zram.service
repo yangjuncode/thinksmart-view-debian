@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Compressed swap in RAM. The device has only about 2 GB of RAM; when the compositor, launcher and applications
+# together run out of memory the kernel OOM killer can take down a compositor or audio client that the appliance
+# cannot recover cleanly. lz4 rather than the kernel's default zstd: this CPU is slow, and swapping must not
+# stall interactive use. The zram device is nearly as large as RAM because only compressed stored pages consume RAM.
+[Unit]
+Description=ThinkSmart View compressed swap in RAM (zram)
+DefaultDependencies=no
+Before=swap.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# If msm is already loaded, its enable_eviction parameter must already be N (modprobe.d/msm-eviction.conf).
+# If it is not loaded yet, the same option is applied when udev loads it. Do not enable swap with eviction on.
+ExecStartPre=/bin/sh -c '! test -e /sys/module/msm/parameters/enable_eviction || grep -q ^N /sys/module/msm/parameters/enable_eviction'
+ExecStart=/usr/sbin/zramctl /dev/zram0 --size 1900M --algorithm lz4
+ExecStart=/usr/sbin/mkswap /dev/zram0
+ExecStart=/usr/sbin/swapon --priority 100 /dev/zram0
+ExecStop=/usr/sbin/swapoff /dev/zram0
+# Reset through sysfs: zramctl --reset can remove /dev/zram0, and a restart would find no device.
+ExecStop=/bin/sh -c 'echo 1 > /sys/block/zram0/reset'
+
+[Install]
+WantedBy=swap.target

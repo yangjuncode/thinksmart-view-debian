@@ -415,7 +415,7 @@ fi
 
 echo "-- services"
 for s in NetworkManager ssh systemd-timesyncd nftables avahi-daemon msm-firmware-loader thinksmart-audio thinksmart-light \
-         thinksmart-boot-report thinksmart-boot-report-done; do
+         thinksmart-boot-report thinksmart-boot-report-done thinksmart-zram; do
     st=$(enabled "$s"); [ "$st" = enabled ] && ok "$s: $st" || no "$s: $st"
 done
 for s in alsa-restore alsa-state; do
@@ -440,6 +440,15 @@ grep -q '^ssid=.' "$WP" && grep -q '^psk=.' "$WP" && grep -q '^autoconnect-retri
     && ok "Wi-Fi profile: SSID and PSK present, infinite retries$(grep -q '^cloned-mac-address=' "$WP" && echo ', fixed MAC')" || no "Wi-Fi profile"
 grep -q '^wifi.scan-rand-mac-address=no' "$V/etc/NetworkManager/conf.d/thinksmart.conf" && ok "scans without random MAC" || no "NM conf"
 grep -q '^Storage=persistent' "$V/etc/systemd/journald.conf.d/thinksmart.conf" && ok "journal on disk" || no "journald"
+grep -q '^vm.swappiness=100$' "$V/etc/sysctl.d/99-zram.conf" && grep -q '^vm.page-cluster=0$' "$V/etc/sysctl.d/99-zram.conf" \
+    && ok "zram sysctl: swappiness 100, page-cluster 0" || no "99-zram.conf"
+grep -q '^options msm enable_eviction=N$' "$V/etc/modprobe.d/msm-eviction.conf" \
+    && ok "msm GPU eviction disabled before zram" || no "msm-eviction.conf"
+ZS=$V/etc/systemd/system/thinksmart-zram.service
+grep -q '^ExecStart=/usr/sbin/zramctl /dev/zram0 --size 1900M --algorithm lz4$' "$ZS" \
+    && grep -q '^ExecStartPre=/bin/sh -c .*/sys/module/msm/parameters/enable_eviction' "$ZS" \
+    && ok "thinksmart-zram.service: 1900M lz4, eviction precondition" || no "thinksmart-zram.service"
+check "zramctl" test -x "$V/usr/sbin/zramctl"
 nft -c -f "$V/etc/nftables.conf" >/dev/null 2>&1 && ok "nftables.conf valid (nft -c)" || no "nftables.conf"
 grep -q '^[[:space:]]*include "/etc/nftables.d/\*.nft"' "$V/etc/nftables.conf" && test -d "$V/etc/nftables.d" \
     && ok "nftables.d: applications' rules included" || no "nftables.d"

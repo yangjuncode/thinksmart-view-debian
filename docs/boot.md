@@ -121,6 +121,10 @@ disk (50 MB, kept across reboots). About 470 MB used on root without the optiona
   their own users.
 - **Wi-Fi**: one NetworkManager profile from `config.env`, infinite retries, power saving off, optional fixed MAC.
   `NetworkManager-wait-online` is disabled.
+- **Memory**: `thinksmart-zram.service` creates a 1900M lz4 compressed swap device in RAM (`/dev/zram0`, priority
+  100); `vm.swappiness=100` and `vm.page-cluster=0` in `/etc/sysctl.d/99-zram.conf`. Only compressed stored pages
+  consume RAM. `options msm enable_eviction=N` in `/etc/modprobe.d/msm-eviction.conf` keeps GPU GEM buffers resident:
+  without swap that eviction path never ran, and it is not needed for ordinary application memory to use zram.
 - **Firewall**: inbound only loopback, replies, ICMP, DHCPv6, port 22 (plus `LAN_TCP_PORTS` of `config.env`) and mDNS
   (UDP 5353) from `LAN_V4`/`LAN_V6`. Applications add their own rules as `/etc/nftables.d/*.nft` (rule lines of the
   input chain, with `$LAN_V4`/`$LAN_V6`; see the README in that directory), so they bring their ports with them
@@ -141,7 +145,7 @@ disk (50 MB, kept across reboots). About 470 MB used on root without the optiona
   (`/etc/asound.conf`, pcm `speaker`, control `Master`, also the `default` pcm; converted to 16 bit, see known-issues) at 100%. `alsa-restore`/`alsa-state` are
   masked.
 - **Services**: `msm-firmware-loader`, `thinksmart-audio`, `thinksmart-boot-report` and its `-done` unit
-  ([above](#boot-report)),
+  ([above](#boot-report)), `thinksmart-zram`,
   NetworkManager, ssh, timesyncd, nftables, avahi-daemon; login on the screen (`getty@tty1`).
 - **Splash** (optional, done by an application): the screen is free about 12 s after the kernel starts (17.5 s
   in v0.3, [above](#boot-time)). The framebuffer is `/dev/fb0` (800×1280, BGRX); a unit with
