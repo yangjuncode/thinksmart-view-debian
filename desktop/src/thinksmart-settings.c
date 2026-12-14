@@ -40,8 +40,10 @@ typedef struct {
     GtkButton *usb_stop_button;
     bool loading;
     bool usb_busy;
-    bool start_on_wifi;
-    bool start_on_usb;
+    GtkStack *stack;
+    GCancellable *cancel;
+    guint usb_source, scan_source;
+    int refs;
     guint brightness_source;
     int pending_brightness;
 } SettingsApp;
@@ -383,12 +385,37 @@ static gboolean usb_refresh(void *data)
     return G_SOURCE_CONTINUE;
 }
 
+static void settings_free(void *data)
+{
+    SettingsApp *app = data;
+    if (--app->refs == 0) {
+        g_object_unref(app->cancel);
+        g_free(app);
+    }
+}
+
+static void window_removed(GtkApplication *application, GtkWindow *window, void *data)
+{
+    (void)data;
+    SettingsApp *app = g_object_get_data(G_OBJECT(application), "settings");
+    if (!app || app->window != window)
+        return;
+    g_object_set_data(G_OBJECT(application), "settings", NULL);
+    app->window = NULL;
+    g_clear_handle_id(&app->brightness_source, g_source_remove);
+    g_clear_handle_id(&app->usb_source, g_source_remove);
+    g_clear_handle_id(&app->scan_source, g_source_remove);
+    g_cancellable_cancel(app->cancel);
+    settings_free(app);
+}
+
 static void usb_task_free(UsbTask *task)
 {
     if (!task)
         return;
     if (task->process)
         g_object_unref(task->process);
+    settings_free(task->app);
     g_free(task);
 }
 
@@ -400,7 +427,10 @@ static void usb_task_ready(GObject *source, GAsyncResult *result, void *data)
     char *error_output = NULL;
     GError *error = NULL;
     bool ok = g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &output, &error_output, &error);
-    bool exited = g_subprocess_get_if_exited(G_SUBPROCESS(source)) && g_subprocess_get_exit_status(G_SUBPROCESS(source)) == 0;
+    bool exited;
+    if (!app->window)
+        goto done;
+    exited = ok && g_subprocess_get_if_exited(G_SUBPROCESS(source)) && g_subprocess_get_exit_status(G_SUBPROCESS(source)) == 0;
 
     app->usb_busy = false;
     gtk_spinner_stop(app->usb_spinner);
@@ -416,11 +446,11 @@ static void usb_task_ready(GObject *source, GAsyncResult *result, void *data)
         gtk_label_set_text(app->usb_message_label,
             error_output && *error_output ? error_output : (error ? error->message : fallback));
     }
-    if (error)
-        g_error_free(error);
+    usb_refresh(app);
+done:
+    g_clear_error(&error);
     g_free(output);
     g_free(error_output);
-    usb_refresh(app);
     usb_task_free(task);
 }
 
@@ -433,6 +463,7 @@ static void usb_systemctl(SettingsApp *app, UsbTaskType type)
     UsbTask *task = g_new0(UsbTask, 1);
     GSubprocessLauncher *launcher;
 
+    app->refs++;
     task->app = app;
     task->type = type;
     launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE);
@@ -451,7 +482,7 @@ static void usb_systemctl(SettingsApp *app, UsbTaskType type)
     gtk_label_set_text(app->usb_message_label,
         type == USB_TASK_START ? _("Starting the USB setup server…") : _("Stopping the USB setup server…"));
     usb_refresh(app);
-    g_subprocess_communicate_utf8_async(task->process, NULL, NULL, usb_task_ready, task);
+    g_subprocess_communicate_utf8_async(task->process, NULL, app->cancel, usb_task_ready, task);
 }
 
 static void usb_start_clicked(GtkButton *button, void *data)
@@ -520,6 +551,7 @@ static void wifi_task_free(WifiTask *task)
     if (task->argv)
         g_strfreev(task->argv);
     g_free(task->ssid);
+    settings_free(task->app);
     g_free(task);
 }
 
@@ -662,7 +694,9 @@ static void populate_wifi_list(SettingsApp *app, const char *output)
 
 static gboolean wifi_list_after_rescan(void *data)
 {
-    wifi_scan_list(data);
+    SettingsApp *app = data;
+    app->scan_source = 0;
+    wifi_scan_list(app);
     return G_SOURCE_REMOVE;
 }
 
@@ -674,11 +708,13 @@ static void wifi_task_ready(GObject *source, GAsyncResult *result, void *data)
     char *error_output = NULL;
     GError *error = NULL;
     bool ok = g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &output, &error_output, &error);
-    bool exited = g_subprocess_get_if_exited(G_SUBPROCESS(source)) && g_subprocess_get_exit_status(G_SUBPROCESS(source)) == 0;
+    if (!app->window)
+        goto done;
+    bool exited = ok && g_subprocess_get_if_exited(G_SUBPROCESS(source)) && g_subprocess_get_exit_status(G_SUBPROCESS(source)) == 0;
 
     if (task->type == WIFI_TASK_RESCAN) {
         if (ok && exited)
-            g_timeout_add(1200, wifi_list_after_rescan, app);
+                    app->scan_source = g_timeout_add(1200, wifi_list_after_rescan, app);
         else
             wifi_set_busy(app, false, error_output && *error_output ? error_output : _("Wi-Fi rescan failed."));
     } else if (task->type == WIFI_TASK_SCAN) {
@@ -694,8 +730,8 @@ static void wifi_task_ready(GObject *source, GAsyncResult *result, void *data)
             wifi_set_busy(app, false, error_output && *error_output ? error_output : _("Connection failed."));
         }
     }
-    if (error)
-        g_error_free(error);
+done:
+    g_clear_error(&error);
     g_free(output);
     g_free(error_output);
     wifi_task_free(task);
@@ -705,6 +741,7 @@ static void wifi_spawn(SettingsApp *app, WifiTaskType type, const char *const *a
 {
     GError *error = NULL;
     WifiTask *task = g_new0(WifiTask, 1);
+    app->refs++;
     task->app = app;
     task->type = type;
     task->argv = copy_argv(argv);
@@ -725,7 +762,7 @@ static void wifi_spawn(SettingsApp *app, WifiTaskType type, const char *const *a
         wifi_task_free(task);
         return;
     }
-    g_subprocess_communicate_utf8_async(task->process, NULL, NULL, wifi_task_ready, task);
+    g_subprocess_communicate_utf8_async(task->process, NULL, app->cancel, wifi_task_ready, task);
 }
 
 static void wifi_start_scan(SettingsApp *app)
@@ -813,6 +850,7 @@ static void wifi_row_activated(GtkListBox *list, GtkListBoxRow *row, void *data)
     g_object_set_data_full(G_OBJECT(window), "connect-dialog", dialog, connect_dialog_free);
     gtk_window_set_title(GTK_WINDOW(window), _("Connect to Wi-Fi"));
     gtk_window_set_transient_for(GTK_WINDOW(window), app->window);
+    gtk_window_set_destroy_with_parent(GTK_WINDOW(window), true);
     gtk_window_set_modal(GTK_WINDOW(window), true);
     gtk_window_set_default_size(GTK_WINDOW(window), 620, -1);
 
@@ -901,12 +939,18 @@ static void load_css(void)
     g_object_unref(provider);
 }
 
-static void activate(GtkApplication *gtk_app, void *data)
+static void show_page(GtkApplication *gtk_app, const char *page)
 {
-    (void)data;
-    SettingsApp *app = g_new0(SettingsApp, 1);
-    app->start_on_wifi = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(gtk_app), "start-on-wifi"));
-    app->start_on_usb = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(gtk_app), "start-on-usb"));
+    SettingsApp *app = g_object_get_data(G_OBJECT(gtk_app), "settings");
+    if (app) {
+        gtk_stack_set_visible_child_name(app->stack, page);
+        gtk_window_present(app->window);
+        return;
+    }
+    app = g_new0(SettingsApp, 1);
+    app->refs = 1;
+    app->cancel = g_cancellable_new();
+    g_object_set_data(G_OBJECT(gtk_app), "settings", app);
     GtkWidget *window;
     GtkWidget *outer;
     GtkWidget *switcher;
@@ -930,10 +974,8 @@ static void activate(GtkApplication *gtk_app, void *data)
     gtk_stack_add_titled(GTK_STACK(stack), display_page, "display", _("Display"));
     gtk_stack_add_titled(GTK_STACK(stack), wifi_page, "wifi", _("Wi-Fi"));
     gtk_stack_add_titled(GTK_STACK(stack), usb_page, "usb", _("USB"));
-    if (app->start_on_wifi)
-        gtk_stack_set_visible_child_name(GTK_STACK(stack), "wifi");
-    if (app->start_on_usb)
-        gtk_stack_set_visible_child_name(GTK_STACK(stack), "usb");
+    app->stack = GTK_STACK(stack);
+    gtk_stack_set_visible_child_name(app->stack, page);
     switcher = gtk_stack_switcher_new();
     gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(stack));
     gtk_widget_set_halign(switcher, GTK_ALIGN_CENTER);
@@ -945,39 +987,34 @@ static void activate(GtkApplication *gtk_app, void *data)
 
     load_display_settings(app);
     usb_refresh(app);
-    g_timeout_add(2000, usb_refresh, app);
+    app->usb_source = g_timeout_add(2000, usb_refresh, app);
     gtk_window_present(GTK_WINDOW(window));
     gtk_window_maximize(GTK_WINDOW(window));
     wifi_start_scan(app);
+}
+
+static int command_line(GApplication *application, GApplicationCommandLine *command, void *data)
+{
+    (void)data;
+    GVariantDict *options = g_application_command_line_get_options_dict(command);
+    show_page(GTK_APPLICATION(application), g_variant_dict_contains(options, "usb") ? "usb" :
+              g_variant_dict_contains(options, "wifi") ? "wifi" : "display");
+    return 0;
 }
 
 int main(int argc, char **argv)
 {
     GtkApplication *app;
     int status;
-    bool start_on_wifi = false;
-    bool start_on_usb = false;
     setlocale(LC_ALL, "");
     bindtextdomain("thinksmart-settings", "/usr/local/share/locale");
     bind_textdomain_codeset("thinksmart-settings", "UTF-8");
     textdomain("thinksmart-settings");
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--wifi")) {
-            start_on_wifi = true;
-            memmove(&argv[i], &argv[i + 1], (size_t)(argc - i) * sizeof(char *));
-            argc--;
-            i--;
-        } else if (!strcmp(argv[i], "--usb")) {
-            start_on_usb = true;
-            memmove(&argv[i], &argv[i + 1], (size_t)(argc - i) * sizeof(char *));
-            argc--;
-            i--;
-        }
-    }
-    app = gtk_application_new("org.thinksmart.Settings", G_APPLICATION_DEFAULT_FLAGS);
-    g_object_set_data(G_OBJECT(app), "start-on-wifi", GINT_TO_POINTER(start_on_wifi));
-    g_object_set_data(G_OBJECT(app), "start-on-usb", GINT_TO_POINTER(start_on_usb));
-    g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
+    app = gtk_application_new("org.thinksmart.Settings", G_APPLICATION_HANDLES_COMMAND_LINE);
+    g_application_add_main_option(G_APPLICATION(app), "wifi", 0, 0, G_OPTION_ARG_NONE, "Wi-Fi", NULL);
+    g_application_add_main_option(G_APPLICATION(app), "usb", 0, 0, G_OPTION_ARG_NONE, "USB", NULL);
+    g_signal_connect(app, "command-line", G_CALLBACK(command_line), NULL);
+    g_signal_connect(app, "window-removed", G_CALLBACK(window_removed), NULL);
     status = g_application_run(G_APPLICATION(app), argc, argv);
     g_object_unref(app);
     return status;
