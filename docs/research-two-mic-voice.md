@@ -15,7 +15,7 @@
 ## Device-specific measurement that overrides the generic recommendation
 
 The survey above is deliberately implementation-neutral. For this exact device there is stronger evidence from the
-same-hardware postmarketOS/mainline tree in `/home/yj/thinksmart/build/research/thinksmart-view-mainline`:
+same-hardware postmarketOS/mainline tree [`isilweo/thinksmart-view-mainline`](https://github.com/isilweo/thinksmart-view-mainline):
 
 - `docs/audio.md` reports that PipeWire's WebRTC echo canceller passed 20/20 full-duplex cycles and removed about
   40 dB of speaker echo. Measured noise in speech pauses at about 1 m went from -36 dBFS with one microphone to
