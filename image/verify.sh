@@ -436,8 +436,9 @@ grep -q '^Address=172\.16\.42\.1/24$' "$N" && grep -q '^DHCPServer=yes$' "$N" \
     && ok "usb0 networkd: 172.16.42.1/24, DHCP server without DNS/router" || no "usb0 networkd configuration"
 grep -q '^unmanaged-devices=interface-name:usb0$' "$V/etc/NetworkManager/conf.d/thinksmart-usbnet.conf" \
     && ok "NetworkManager leaves usb0 to networkd" || no "NetworkManager usb0 unmanaged rule"
-grep -q '^iifname "usb0" tcp dport { 22, 8080 } accept' "$V/etc/nftables.d/thinksmart-usbnet.nft" \
-    && ok "firewall: ssh and provisioning only on usb0" || no "usb0 firewall rule"
+grep -q '^iifname "usb0" udp dport 67 accept' "$V/etc/nftables.d/thinksmart-usbnet.nft" \
+    && grep -q '^iifname "usb0" tcp dport { 22, 8080 } accept' "$V/etc/nftables.d/thinksmart-usbnet.nft" \
+    && ok "firewall: DHCP, ssh and provisioning only on usb0" || no "usb0 firewall rule"
 check "thinksmart-usbsetup script" test -x "$V/usr/local/sbin/thinksmart-usbsetup"
 python3 - "$V/usr/local/sbin/thinksmart-usbsetup" >/dev/null 2>&1 <<'PYSYNTAX'
 import sys
