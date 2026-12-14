@@ -6,7 +6,8 @@
 # Opens the image read-only through loop devices and checks: size, MBR, p1 features (lk2nd), UUIDs in extlinux.conf
 # and fstab, deviceinfo_no_framebuffer=true on the kernel command line (no 10 s wait for fb0 in the initramfs), the
 # TAS5782M module in modules.dep, the q6asm modules (the kernel package's, or both rebuilt from driver/q6asm),
-# firmware, UCM, enabled services, users and keys, Wi-Fi profile, Python and the ALSA configuration (through qemu);
+# the optional msm8916-wcd-digital codec/DTB pair with the DMIC clock fix, firmware, UCM, enabled services, users
+# and keys, Wi-Fi profile, Python and the ALSA configuration (through qemu);
 # the boot report; the reduced Mesa (package, libglvnd vendor, no Debian Mesa or LLVM; EGL and GBM loaded through
 # qemu); the web layer and the AirPlay runtime, on or off. Front camera
 # (CAMERA=1, found from extlinux.conf, the module or the camera DTB): `fdt` instead of `fdtdir`, `cma=` on the command
@@ -29,6 +30,7 @@ IMG=$1
 SECTORS=${2:-14280671}
 KVER=7.1.3-msm8953
 SUMS=$(cd "$(dirname "$0")/.." && pwd)/driver/s5kc505a/dtb.sha256
+DMIC_SUMS=$(cd "$(dirname "$0")/.." && pwd)/driver/msm8916-wcd-digital/dtb.sha256
 V=$(mktemp -d /tmp/verify-image.XXXXXX)
 ERR=0
 LOOP1=
@@ -126,6 +128,23 @@ for f in vmlinuz initramfs apq8053-lenovo-cd-18781y.dtb dtbs/qcom/apq8053-lenovo
     check "/boot/$f" test -s "$V/boot/$f"
 done
 cmp -s "$V/boot/apq8053-lenovo-cd-18781y.dtb" "$V/boot/dtbs/qcom/apq8053-lenovo-cd-18781y.dtb" && ok "the two DTBs are identical" || no "DTBs differ"
+# baseline DTB: either the kernel package's original or the pinned one with qcom,dmic-sample-rate. The camera DTB is
+# checked separately below.
+DTB=apq8053-lenovo-cd-18781y.dtb
+DMIC_DTB=apq8053-lenovo-cd-18781y-dmic.dtb
+sha() { sha256sum < "$1" | cut -d' ' -f1; }
+pinned_dmic() { awk -v f="$1" '$2 == f {print $1}' "$DMIC_SUMS" 2>/dev/null; }
+DMIC_DTB_ACTIVE=0
+if grep -aq 'qcom,dmic-sample-rate' "$V/boot/$DTB"; then
+    DMIC_DTB_ACTIVE=1
+    [ "$(sha "$V/boot/$DTB")" = "$(pinned_dmic "$DMIC_DTB")" ] \
+        && ok "baseline DTB = driver/msm8916-wcd-digital/dtb.sha256 (DMIC clock fix)" \
+        || no "baseline DTB with qcom,dmic-sample-rate differs from driver/msm8916-wcd-digital/dtb.sha256"
+else
+    [ "$(sha "$V/boot/$DTB")" = "$(pinned_dmic "$DTB")" ] \
+        && ok "baseline DTB = the kernel package's original (no DMIC clock fix)" \
+        || no "baseline DTB is neither the original nor the pinned DMIC-clock one"
+fi
 check "/sbin/init -> systemd" test "$(readlink -f "$V/sbin/init" | sed "s|^$V||")" = /usr/lib/systemd/systemd
 check "/etc/os-release (required by the initramfs)" test -e "$V/usr/lib/os-release" -a -L "$V/etc/os-release"
 
@@ -226,11 +245,28 @@ else
     grep -q 'qcom,q6asm-dais' "$MD/modules.alias" && ok "modules.alias: qcom,q6asm-dais" || no "modules.alias without qcom,q6asm-dais"
 fi
 
+# digital microphone codec and baseline DTB (driver/msm8916-wcd-digital): patched together or not at all. The
+# codec module path exists in every image; the DT property string is what distinguishes the rebuilt one.
+CODEC=$MD/kernel/sound/soc/codecs/snd-soc-msm8916-digital.ko
+DMIC_MODULE_ACTIVE=0
+grep -aq 'qcom,dmic-sample-rate' "$CODEC" 2>/dev/null && DMIC_MODULE_ACTIVE=1
+if [ "$DMIC_MODULE_ACTIVE" = 1 ] && [ "$DMIC_DTB_ACTIVE" = 1 ]; then
+    vm=$(grep -ao 'vermagic=[^[:cntrl:]]*' "$CODEC" 2>/dev/null)
+    [ "$vm" = "vermagic=$KVER SMP preempt mod_unload aarch64" ] && ! grep -aq 'intree=Y' "$CODEC" \
+        && ok "snd-soc-msm8916-digital.ko rebuilt with qcom,dmic-sample-rate: $vm" \
+        || no "snd-soc-msm8916-digital.ko with DMIC property: wrong vermagic/intree '${vm#vermagic=}'"
+    grep -q '^kernel/sound/soc/codecs/snd-soc-msm8916-digital.ko:' "$MD/modules.dep" \
+        && ok "modules.dep: snd-soc-msm8916-digital.ko" || no "modules.dep without snd-soc-msm8916-digital.ko"
+elif [ "$DMIC_MODULE_ACTIVE" != "$DMIC_DTB_ACTIVE" ]; then
+    no "DMIC clock fix incomplete: codec module active=$DMIC_MODULE_ACTIVE, baseline DTB active=$DMIC_DTB_ACTIVE"
+else
+    echo "  skip  kernel package's msm8916-wcd-digital and DTB: no DMIC clock fix (optional)"
+fi
+
 echo "-- front camera"
 CAMERA_DTB=apq8053-lenovo-cd-18781y-camera.dtb
 CAMERA_CMA=cma=128M     # as in build.sh: libcamera's full-size buffers do not fit in the default 32 MB
 pinned() { awk -v f="$1" '$2 == f {print $1}' "$SUMS" 2>/dev/null; }
-sha() { sha256sum < "$1" | cut -d' ' -f1; }
 if grep -Eq '^[[:space:]]*fdt[[:space:]]' "$E" || [ -e "$MD/extra/s5kc505a.ko" ] || [ -e "$V/boot/$CAMERA_DTB" ]; then
     # lk2nd: one entry, fdtdir wins over fdt, a missing fdt file means no boot
     grep -Eq '^[[:space:]]*fdtdir([[:space:]]|$)' "$E" && no "extlinux.conf: fdtdir present (lk2nd takes it over fdt)" \
@@ -249,12 +285,16 @@ if grep -Eq '^[[:space:]]*fdt[[:space:]]' "$E" || [ -e "$MD/extra/s5kc505a.ko" ]
     grep -Eq "^[[:space:]]*append .* $NO_FB_WAIT $CAMERA_CMA\$" "$E" && ok "extlinux.conf: append line ends with $NO_FB_WAIT $CAMERA_CMA" \
         || no "extlinux.conf: append line does not end with $NO_FB_WAIT $CAMERA_CMA"
     if [ -n "$fdt" ] && [ -s "$V/boot/${fdt#/}" ]; then ok "/boot${fdt}: the DTB named by fdt exists"; else no "/boot${fdt}: missing (Linux would not boot)"; fi
-    check "original DTB /boot/apq8053-lenovo-cd-18781y.dtb still present" test -s "$V/boot/apq8053-lenovo-cd-18781y.dtb"
+    check "baseline DTB /boot/apq8053-lenovo-cd-18781y.dtb still present" test -s "$V/boot/apq8053-lenovo-cd-18781y.dtb"
     [ -n "$(pinned "$CAMERA_DTB")" ] || no "no pinned sums in $SUMS"
     [ -s "$V/boot/$CAMERA_DTB" ] && [ "$(sha "$V/boot/$CAMERA_DTB")" = "$(pinned "$CAMERA_DTB")" ] \
         && ok "camera DTB = driver/s5kc505a/dtb.sha256" || no "camera DTB differs from driver/s5kc505a/dtb.sha256"
-    [ "$(sha "$V/boot/apq8053-lenovo-cd-18781y.dtb")" = "$(pinned apq8053-lenovo-cd-18781y.dtb)" ] \
-        && ok "original DTB = the source the camera DTB was patched from" || no "original DTB is not the one in driver/s5kc505a/dtb.sha256"
+    if [ "$DMIC_DTB_ACTIVE" = 1 ]; then
+        ok "baseline DTB is the pinned DMIC-clock one (checked above; camera rollback keeps it)"
+    else
+        [ "$(sha "$V/boot/apq8053-lenovo-cd-18781y.dtb")" = "$(pinned apq8053-lenovo-cd-18781y.dtb)" ] \
+            && ok "original DTB = the source the camera DTB was patched from" || no "original DTB is not the one in driver/s5kc505a/dtb.sha256"
+    fi
     grep -aq 'samsung,s5kc505a' "$V/boot/$CAMERA_DTB" 2>/dev/null && ok "camera DTB: samsung,s5kc505a node" || no "camera DTB without samsung,s5kc505a"
     NC=$V/boot/extlinux/extlinux.conf.nocamera
     if [ -e "$NC" ]; then

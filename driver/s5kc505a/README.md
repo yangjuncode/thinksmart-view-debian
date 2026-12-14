@@ -81,18 +81,26 @@ steps 1-3 (kernel source in `/tmp/linux-7.1.3`). Then, from the root of this rep
 make -C /tmp/linux-7.1.3 -j"$(nproc)" ARCH=arm64 LLVM=1 LLVM_SUFFIX=-22 KBUILD_MODPOST_WARN=1 M="$PWD/driver/s5kc505a" modules
 /sbin/modinfo driver/s5kc505a/s5kc505a.ko      # vermagic "7.1.3-msm8953 SMP preempt mod_unload aarch64"
 
-# device tree: the unpatched source rebuilds the device's DTB byte for byte, so check that first
+# device tree: the unpatched source rebuilds the device's DTB byte for byte, so check that first. The camera DTB
+# is built on top of the DMIC clock device tree patch, so that reverting to fdtdir keeps the microphone fix.
 make -C /tmp/linux-7.1.3 ARCH=arm64 LLVM=1 LLVM_SUFFIX=-22 qcom/apq8053-lenovo-cd-18781y.dtb
 sha256sum /tmp/linux-7.1.3/arch/arm64/boot/dts/qcom/apq8053-lenovo-cd-18781y.dtb   # = /boot/apq8053-lenovo-cd-18781y.dtb
-patch -d /tmp/linux-7.1.3 -p1 < driver/s5kc505a/cd-18781y-front-camera.patch
+patch -d /tmp/linux-7.1.3 -p1 --fuzz=0 < driver/msm8916-wcd-digital/cd-18781y-dmic-clock.patch
+rm /tmp/linux-7.1.3/arch/arm64/boot/dts/qcom/apq8053-lenovo-cd-18781y.dtb
+make -C /tmp/linux-7.1.3 ARCH=arm64 LLVM=1 LLVM_SUFFIX=-22 qcom/apq8053-lenovo-cd-18781y.dtb
+cp /tmp/linux-7.1.3/arch/arm64/boot/dts/qcom/apq8053-lenovo-cd-18781y.dtb apq8053-lenovo-cd-18781y-dmic.dtb
+patch -d /tmp/linux-7.1.3 -p1 --fuzz=0 < driver/s5kc505a/cd-18781y-front-camera.patch
+rm /tmp/linux-7.1.3/arch/arm64/boot/dts/qcom/apq8053-lenovo-cd-18781y.dtb
 make -C /tmp/linux-7.1.3 ARCH=arm64 LLVM=1 LLVM_SUFFIX=-22 qcom/apq8053-lenovo-cd-18781y.dtb
 cp /tmp/linux-7.1.3/arch/arm64/boot/dts/qcom/apq8053-lenovo-cd-18781y.dtb apq8053-lenovo-cd-18781y-camera.dtb
 ```
 
-`cd` to a directory with both DTBs under those names and `sha256sum -c driver/s5kc505a/dtb.sha256` must say OK twice.
-CI does all of this on every push and keeps `s5kc505a.ko` and the camera DTB as artifacts (`s5kc505a-7.1.3-msm8953`,
-`cd-18781y-camera-dtb`); copy both to `image/parts/` for `CAMERA=1`. A change to the patch changes the camera DTB's
-sum: update `dtb.sha256` in the same commit.
+`cd` to a directory with the original and camera DTBs under those names and `sha256sum -c
+driver/s5kc505a/dtb.sha256` must say OK twice (`driver/msm8916-wcd-digital/dtb.sha256` checks the original and DMIC
+baseline). CI does all of this on every push and keeps `s5kc505a.ko` and the DTBs as artifacts
+(`s5kc505a-7.1.3-msm8953`, `cd-18781y-dtbs`); copy the camera DTB to `image/parts/` for `CAMERA=1`, and the DMIC DTB
+together with the codec module for the microphone clock fix. A change to either device tree patch changes the camera
+DTB's sum: update `dtb.sha256` in the same commit.
 
 Every symbol the module needs is exported by the 7.1.3 kernel, the media modules already loaded for the video
 decoder (`videodev`, `mc`) or `v4l2-cci`, `v4l2-fwnode`, `v4l2-async` of the kernel package.

@@ -1,0 +1,38 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+ThinkSmart View DMIC clock device tree and binding patch for msm8953-mainline v7.1.3-r0:
+add the qcom,dmic-sample-rate binding and request 2.4 MHz on CD-18781Y. DMIC1 delivers clean
+data at 2.4 MHz while the driver default is 3.2 MHz with the usual 9.6 MHz MCLK. Adapted from
+thinksmart-ubuntu-image/codec-dmic. Under the licence of the files it changes.
+
+--- a/Documentation/devicetree/bindings/sound/qcom,msm8916-wcd-digital-codec.yaml	2026-10-31 20:37:58
++++ b/Documentation/devicetree/bindings/sound/qcom,msm8916-wcd-digital-codec.yaml	2026-10-31 20:38:23
+@@ -30,6 +30,14 @@
+   '#sound-dai-cells':
+     const: 1
+ 
++  qcom,dmic-sample-rate:
++    description:
++      Highest DMIC clock rate in Hz. The codec uses the fastest MCLK divider
++      (2, 3, 4, 6 or 16) that does not exceed it. Lower it for microphones
++      that do not deliver clean data at the default.
++    $ref: /schemas/types.yaml#/definitions/uint32
++    default: 3200000
++
+ required:
+   - compatible
+   - reg
+--- a/arch/arm64/boot/dts/qcom/apq8053-lenovo-cd-18781y.dts	2026-10-31 20:37:57
++++ b/arch/arm64/boot/dts/qcom/apq8053-lenovo-cd-18781y.dts	2026-10-31 20:38:23
+@@ -407,6 +407,11 @@
+ 	status = "okay";
+ };
+ 
++&lpass_codec {
++	/* DMIC1 only delivers clean data at 2.4 MHz, DMIC2 works at both */
++	qcom,dmic-sample-rate = <2400000>;
++};
++
+ &wcd_codec {
+ 	vdd-cdc-io-supply = <&pm8953_l5>;
+ 	vdd-cdc-tx-rx-cx-supply = <&pm8953_s4>;

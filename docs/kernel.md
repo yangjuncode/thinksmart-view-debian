@@ -16,16 +16,19 @@ None of these binaries are in this repository. `image/build.sh` expects them in 
 | `snd-soc-tas5782m.ko` | the speaker driver built for this kernel ([driver/tas5782m/README.md](../driver/tas5782m/README.md)) |
 | `vcnl4000.ko` | optional: the light sensor driver built for this kernel ([driver/vcnl4000/README.md](../driver/vcnl4000/README.md)) |
 | `venus-core.ko` | optional: the video decoder core rebuilt with the mainline HFI parser ([driver/venus/README.md](../driver/venus/README.md)); replaces the kernel package's one |
-| `q6asm.ko`, `q6asm-dai.ko` | optional, v0.5: the audio stream modules rebuilt with three patches so that playback restarts after a stop or an underrun and dmix works ([driver/q6asm/README.md](../driver/q6asm/README.md)); both together, they replace the kernel package's ones |
+| `q6asm.ko`, `q6asm-dai.ko` | optional: the audio stream modules rebuilt with patches so that playback/capture streams restart cleanly and dmix works ([driver/q6asm/README.md](../driver/q6asm/README.md)); both together, they replace the kernel package's ones |
+| `snd-soc-msm8916-digital.ko`, `apq8053-lenovo-cd-18781y-dmic.dtb` | optional, together: the digital microphone codec and baseline DTB with the configurable 2.4 MHz DMIC clock ([driver/msm8916-wcd-digital/README.md](../driver/msm8916-wcd-digital/README.md)); they replace the kernel package's codec module and baseline DTB |
 | `s5kc505a.ko`, `apq8053-lenovo-cd-18781y-camera.dtb` | optional, only for the front camera (`CAMERA=1`): the sensor driver and the patched DTB ([driver/s5kc505a/README.md](../driver/s5kc505a/README.md)); CI builds both |
 | `mesa-freedreno_<version>_arm64.deb` | reduced Mesa for the GPU (freedreno only, EGL, GBM, OpenGL ES, Wayland platform, no LLVM, ~22 MB installed), built by `image/build-mesa.sh` (see [Mesa](#mesa) below) |
 | `libwpewebkit-2.0-1_*~bpo13+1_arm64.deb` (+ `-dev`, `wpewebkit-webdriver`) | optional, only for the web layer (`WEB=1`): WPE WebKit 2.54 backported from Debian forky to Debian 13 (Debian 13's 2.48 cannot use the GPU with Mesa 26), built by `image/build-wpe.sh` on a fast arm64 machine with Docker. The image installs only `libwpewebkit-2.0-1` |
 
-The kernel package's DTB is used as it is. The DTS of msm8953-mainline `v7.1.3-r0` rebuilds it byte for byte
-(`make … qcom/apq8053-lenovo-cd-18781y.dtb` with the `.config` above), which is how the optional camera DTB is made:
-the same source with [driver/s5kc505a](../driver/s5kc505a/README.md)'s patch. Both DTBs' sha256 are pinned in
-`driver/s5kc505a/dtb.sha256`: CI rebuilds and checks them, and `image/build.sh` with `CAMERA=1` installs the camera DTB
-next to the original (and `s5kc505a.ko`) only if they match.
+The kernel package's DTB is used as it is unless the optional DMIC clock fix is present. The DTS of
+msm8953-mainline `v7.1.3-r0` rebuilds the original byte for byte (`make … qcom/apq8053-lenovo-cd-18781y.dtb` with
+the `.config` above), which is how the optional DTBs are made: first with
+[driver/msm8916-wcd-digital](../driver/msm8916-wcd-digital/README.md)'s `qcom,dmic-sample-rate` patch, then with
+[driver/s5kc505a](../driver/s5kc505a/README.md)'s camera patch on top. Their sha256 are pinned in
+`driver/msm8916-wcd-digital/dtb.sha256` and `driver/s5kc505a/dtb.sha256`: CI rebuilds and checks them, and
+`image/build.sh` installs only pinned files.
 
 ## Getting them (what we did)
 
@@ -46,7 +49,8 @@ next to the original (and `s5kc505a.ko`) only if they match.
 4. Reboot; screen, touch and Wi-Fi work on 7.1.3 with the Himax panel (and on two units with the FT8201 panel).
 5. From the build machine: `./image/fetch-parts.sh user@device` copies the four tar files to `image/parts/`.
 6. Build `snd-soc-tas5782m.ko` (and, optionally, `vcnl4000.ko` for the light sensor, `venus-core.ko` for the
-   video decoder and `q6asm.ko` + `q6asm-dai.ko` for the playback restart fixes) and copy them to `image/parts/`.
+   video decoder, `q6asm.ko` + `q6asm-dai.ko` for the audio stream fixes, and the DMIC codec/DTB pair) and copy
+   them to `image/parts/`.
 7. Build the reduced Mesa: `./image/build-mesa.sh` (cross-compiles in ~10 minutes; dependencies at the top of the
    script). It writes `image/parts/mesa-freedreno_<version>_arm64.deb`.
 

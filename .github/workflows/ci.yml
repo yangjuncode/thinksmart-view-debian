@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
 # Checks on every push and pull request: shell scripts (shellcheck), no private data in the repository, and the
 # TAS5782M driver builds for the postmarketOS 7.1.3 kernel exactly as in driver/tas5782m/README.md (with the optional
-# modules, the q6asm audio stream modules of driver/q6asm and the camera DTB of driver/s5kc505a). The image itself cannot be built here: it needs kernel parts taken
+# modules, the q6asm audio stream modules of driver/q6asm, the DMIC codec/DTB of driver/msm8916-wcd-digital and
+# the camera DTB of driver/s5kc505a). The image itself cannot be built here: it needs kernel parts taken
 # from a device.
 name: CI
 
@@ -38,7 +39,7 @@ jobs:
         run: .github/scripts/check-private.sh
 
   driver:
-    name: Kernel modules for 7.1.3-msm8953 (TAS5782M, VCNL4000, venus, q6asm, poweroff, S5KC505A) and camera DTB
+    name: Kernel modules for 7.1.3-msm8953 (TAS5782M, VCNL4000, venus, q6asm, DMIC, poweroff, S5KC505A) and DTBs
     runs-on: ubuntu-24.04
     container: debian:trixie
     env:
@@ -127,6 +128,22 @@ jobs:
             driver/q6asm/q6asm.ko
             driver/q6asm/q6asm-dai.ko
           if-no-files-found: error
+      - name: Build the digital microphone codec (driver/msm8916-wcd-digital)
+        run: |
+          cp /tmp/kernel/sound/soc/codecs/msm8916-wcd-digital.c driver/msm8916-wcd-digital/
+          (cd driver/msm8916-wcd-digital && sha256sum --strict -c source.sha256)
+          patch -d driver/msm8916-wcd-digital -p4 --fuzz=0 < \
+            driver/msm8916-wcd-digital/0001-ASoC-msm8916-wcd-digital-add-configurable-DMIC-clock.patch
+          $KMAKE -C /tmp/kernel -j"$(nproc)" KBUILD_MODPOST_WARN=1 M="$PWD/driver/msm8916-wcd-digital" modules
+          ko=driver/msm8916-wcd-digital/snd-soc-msm8916-digital.ko
+          /sbin/modinfo -F vermagic "$ko" | grep -q "^$KVER SMP preempt mod_unload aarch64"
+          /sbin/modinfo -F alias "$ko" | grep -q 'qcom,msm8916-wcd-digital-codec'
+          grep -aq 'qcom,dmic-sample-rate' "$ko"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: msm8916-wcd-digital-${{ env.KVER }}
+          path: driver/msm8916-wcd-digital/snd-soc-msm8916-digital.ko
+          if-no-files-found: error
       - name: Build the poweroff module (experimental, driver/thinksmart-poweroff)
         run: |
           $KMAKE -C /tmp/kernel -j"$(nproc)" KBUILD_MODPOST_WARN=1 M="$PWD/driver/thinksmart-poweroff" modules
@@ -141,27 +158,36 @@ jobs:
           name: s5kc505a-${{ env.KVER }}
           path: driver/s5kc505a/s5kc505a.ko
           if-no-files-found: error
-      - name: Build the camera DTB (driver/s5kc505a/cd-18781y-front-camera.patch)
+      - name: Build the DMIC and camera DTBs
         run: |
-          # the unpatched source must rebuild the kernel package's DTB (the one in boot.tar) byte for byte, and the
-          # patched one must be the DTB image/build.sh accepts: both are pinned in driver/s5kc505a/dtb.sha256
+          # The unpatched source must rebuild the kernel package's DTB (the one in boot.tar) byte for byte. The DMIC
+          # DTB is the new baseline; the camera DTB is built on top of it, so a rollback to fdtdir keeps the clock fix.
           dts=arch/arm64/boot/dts/qcom
           mkdir -p out-dtb
           $KMAKE -C /tmp/kernel qcom/apq8053-lenovo-cd-18781y.dtb
           cp /tmp/kernel/$dts/apq8053-lenovo-cd-18781y.dtb out-dtb/
-          patch -d /tmp/kernel -p1 < driver/s5kc505a/cd-18781y-front-camera.patch
+          patch -d /tmp/kernel -p1 --fuzz=0 < driver/msm8916-wcd-digital/cd-18781y-dmic-clock.patch
+          rm /tmp/kernel/$dts/apq8053-lenovo-cd-18781y.dtb
+          $KMAKE -C /tmp/kernel qcom/apq8053-lenovo-cd-18781y.dtb
+          cp /tmp/kernel/$dts/apq8053-lenovo-cd-18781y.dtb out-dtb/apq8053-lenovo-cd-18781y-dmic.dtb
+          (cd out-dtb && sha256sum --strict -c ../driver/msm8916-wcd-digital/dtb.sha256)
+          grep -aq 'qcom,dmic-sample-rate' out-dtb/apq8053-lenovo-cd-18781y-dmic.dtb
+          patch -d /tmp/kernel -p1 --fuzz=0 < driver/s5kc505a/cd-18781y-front-camera.patch
           rm /tmp/kernel/$dts/apq8053-lenovo-cd-18781y.dtb
           $KMAKE -C /tmp/kernel qcom/apq8053-lenovo-cd-18781y.dtb
           cp /tmp/kernel/$dts/apq8053-lenovo-cd-18781y.dtb out-dtb/apq8053-lenovo-cd-18781y-camera.dtb
           (cd out-dtb && sha256sum --strict -c ../driver/s5kc505a/dtb.sha256)
-          if cmp -s out-dtb/apq8053-lenovo-cd-18781y.dtb out-dtb/apq8053-lenovo-cd-18781y-camera.dtb; then
-            echo "the patch changed nothing" >&2; exit 1
+          if cmp -s out-dtb/apq8053-lenovo-cd-18781y-dmic.dtb out-dtb/apq8053-lenovo-cd-18781y-camera.dtb; then
+            echo "the camera patch changed nothing" >&2; exit 1
           fi
+          grep -aq 'qcom,dmic-sample-rate' out-dtb/apq8053-lenovo-cd-18781y-camera.dtb
           grep -aq 'samsung,s5kc505a' out-dtb/apq8053-lenovo-cd-18781y-camera.dtb
       - uses: actions/upload-artifact@v7
         with:
-          name: cd-18781y-camera-dtb
-          path: out-dtb/apq8053-lenovo-cd-18781y-camera.dtb
+          name: cd-18781y-dtbs
+          path: |
+            out-dtb/apq8053-lenovo-cd-18781y-dmic.dtb
+            out-dtb/apq8053-lenovo-cd-18781y-camera.dtb
           if-no-files-found: error
 
   mesa:

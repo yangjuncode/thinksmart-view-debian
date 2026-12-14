@@ -19,6 +19,8 @@ driver/venus/*.h
 driver/venus/*.orig
 driver/q6asm/*.c
 driver/q6asm/*.orig
+driver/msm8916-wcd-digital/*.c
+driver/msm8916-wcd-digital/*.orig
 # kernel module build output
 driver/*/*.o
 driver/*/*.mod

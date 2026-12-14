@@ -17,6 +17,8 @@
 #                      vcnl4000.ko (optional, light sensor: driver/vcnl4000)
 #                      venus-core.ko (optional, video decoder: driver/venus)
 #                      q6asm.ko + q6asm-dai.ko (optional, playback restart fixes: driver/q6asm)
+#                      snd-soc-msm8916-digital.ko + apq8053-lenovo-cd-18781y-dmic.dtb
+#                      (optional, DMIC clock fix, together: driver/msm8916-wcd-digital)
 #                      libwpewebkit-2.0-1_<ver>_arm64.deb (only with WEB=1: image/build-wpe.sh)
 #                      s5kc505a.ko + apq8053-lenovo-cd-18781y-camera.dtb (only with CAMERA=1: driver/s5kc505a)
 #          AIRPLAY=1 needs nothing in PARTS_DIR (Debian packages only; venus-core.ko for screen mirroring)
@@ -63,6 +65,7 @@ P1_START=2048; P1_SECTORS=497664
 P2_START=499712
 TODAY=$(date +%Y%m%d)
 DTB=apq8053-lenovo-cd-18781y.dtb
+DMIC_DTB=apq8053-lenovo-cd-18781y-dmic.dtb
 CAMERA_DTB=apq8053-lenovo-cd-18781y-camera.dtb
 # CAMERA=1: contiguous memory for libcamera's dma-buf heap; the kernel's default 32 MB is too small for full-size
 # frames (2560x1600 fails to allocate, 128 MB streams it; driver/s5kc505a/README.md#libcamera)
@@ -199,6 +202,26 @@ if [ -s "$P/q6asm.ko" ] && [ -s "$P/q6asm-dai.ko" ]; then
     Q6ASM=1
 elif [ -s "$P/q6asm.ko" ] || [ -s "$P/q6asm-dai.ko" ]; then
     echo "only one of $P/q6asm.ko and q6asm-dai.ko: the two are built and installed together (driver/q6asm)" >&2
+    exit 1
+fi
+# digital microphone codec and its DTB (optional, driver/msm8916-wcd-digital): both or neither. The codec module
+# without the DTB keeps the default 3.2 MHz; the DTB without the codec module is ignored.
+DMIC=0
+if [ -s "$P/snd-soc-msm8916-digital.ko" ] && [ -s "$P/$DMIC_DTB" ]; then
+    grep -aq "vermagic=$KVER SMP preempt mod_unload aarch64" "$P/snd-soc-msm8916-digital.ko" || \
+        { echo "$P/snd-soc-msm8916-digital.ko is not built for $KVER (vermagic)" >&2; exit 1; }
+    ! grep -aq 'intree=Y' "$P/snd-soc-msm8916-digital.ko" || \
+        { echo "$P/snd-soc-msm8916-digital.ko is the kernel package's module, not the rebuilt one" >&2; exit 1; }
+    grep -aq 'qcom,dmic-sample-rate' "$P/snd-soc-msm8916-digital.ko" || \
+        { echo "$P/snd-soc-msm8916-digital.ko does not have the DMIC clock patch" >&2; exit 1; }
+    want=$(awk -v f="$DMIC_DTB" '$2 == f {print $1}' "$REPO/driver/msm8916-wcd-digital/dtb.sha256")
+    [ "$(sha256sum < "$P/$DMIC_DTB" | cut -d' ' -f1)" = "$want" ] || \
+        { echo "$P/$DMIC_DTB is not the one in driver/msm8916-wcd-digital/dtb.sha256: rebuild it" >&2; exit 1; }
+    grep -aq 'qcom,dmic-sample-rate' "$P/$DMIC_DTB" || \
+        { echo "$P/$DMIC_DTB has no qcom,dmic-sample-rate property" >&2; exit 1; }
+    DMIC=1
+elif [ -s "$P/snd-soc-msm8916-digital.ko" ] || [ -s "$P/$DMIC_DTB" ]; then
+    echo "only one of $P/snd-soc-msm8916-digital.ko and $P/$DMIC_DTB: the DMIC clock fix is installed together" >&2
     exit 1
 fi
 [ -n "${WIFI_SSID:-}" ] && [ -n "${WIFI_PSK:-}" ] || { echo "WIFI_SSID and WIFI_PSK are required" >&2; exit 1; }
@@ -419,11 +442,20 @@ done
 [ "$(grep -c "^[[:space:]]*append .* $NO_FB_WAIT\$" "$R/boot/extlinux/extlinux.conf")" = 1 ] || \
     { echo "extlinux.conf: the append line does not end with $NO_FB_WAIT (template changed?)" >&2; exit 1; }
 if [ "$CAMERA" = 1 ]; then
-    # the camera DTB is the patched source of boot.tar's DTB: refuse a boot.tar whose DTB is not that source's
+    # the camera DTB is built from boot.tar's unpatched DTB source (plus the DMIC and camera patches): refuse a
+    # boot.tar whose DTB is not that source, before the baseline DTB is replaced below
     want=$(awk -v f="$DTB" '$2 == f {print $1}' "$REPO/driver/s5kc505a/dtb.sha256")
     [ "$(sha256sum < "$R/boot/$DTB" | cut -d' ' -f1)" = "$want" ] || \
         { echo "/boot/$DTB of boot.tar is not the one the camera DTB was made from (driver/s5kc505a/dtb.sha256)" >&2; exit 1; }
-    # next to the original, which stays as it is; lk2nd loads the file named by `fdt` (fdtdir would win over it)
+fi
+# DMIC clock fix (optional): replace both copies of the baseline DTB. fdtdir keeps working, and a camera rollback
+# through extlinux.conf.nocamera keeps the microphone clock fix too.
+if [ "$DMIC" = 1 ]; then
+    install -m 0644 "$P/$DMIC_DTB" "$R/boot/$DTB"
+    install -m 0644 "$P/$DMIC_DTB" "$R/boot/dtbs/qcom/$DTB"
+fi
+if [ "$CAMERA" = 1 ]; then
+    # next to the baseline DTB, which stays as it is; lk2nd loads the file named by `fdt` (fdtdir would win over it)
     install -m 0644 "$P/$CAMERA_DTB" "$R/boot/$CAMERA_DTB"
     # extlinux.conf.nocamera: the file as a CAMERA=0 image has it (fdtdir, no cma=), to go back to the old DTB
     cp -p "$R/boot/extlinux/extlinux.conf" "$R/boot/extlinux/extlinux.conf.nocamera"
@@ -462,6 +494,13 @@ if [ "$Q6ASM" = 1 ]; then
     done
 else
     echo "NOTE: no $P/q6asm.ko and q6asm-dai.ko: image with the kernel package's q6asm (see driver/q6asm/README.md)"
+fi
+# digital microphone codec (optional, driver/msm8916-wcd-digital, checked above): configurable DMIC clock
+if [ "$DMIC" = 1 ]; then
+    install -m 0644 "$P/snd-soc-msm8916-digital.ko" \
+        "$R/usr/lib/modules/$KVER/kernel/sound/soc/codecs/snd-soc-msm8916-digital.ko"
+else
+    echo "NOTE: no $P/snd-soc-msm8916-digital.ko and $DMIC_DTB: image with the kernel package's DMIC clock"
 fi
 # front camera (CAMERA=1, driver/s5kc505a): udev loads it, i2c-qcom-cci and qcom-camss from the camera DTB
 if [ "$CAMERA" = 1 ]; then
@@ -522,6 +561,7 @@ ${EXTRA:-customization: none}
 UUID: boot $BOOT_UUID  root $ROOT_UUID
 EOF
 [ "$Q6ASM" = 0 ] || echo "audio: q6asm and q6asm-dai rebuilt (driver/q6asm)" >> "$R/etc/thinksmart-version"
+[ "$DMIC" = 0 ] || echo "audio: msm8916-wcd-digital rebuilt and DTB with qcom,dmic-sample-rate = 2.4 MHz (driver/msm8916-wcd-digital)" >> "$R/etc/thinksmart-version"
 [ "$CAMERA" = 0 ] || echo "camera: s5kc505a, fdt /$CAMERA_DTB and $CAMERA_CMA (extlinux.conf.nocamera: without them), libcamera $(in_chroot dpkg-query -W -f='${Version}' libcamera0.7) (trixie-backports), /dev/dma_heap for group video" >> "$R/etc/thinksmart-version"
 rm -f "$R/usr/sbin/policy-rc.d" "$R/etc/resolv.conf"
 rm -rf "$R"/var/lib/apt/lists/* "$R"/var/cache/apt/*.bin "$R"/var/cache/apt/archives/*.deb

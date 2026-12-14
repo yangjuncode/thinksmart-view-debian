@@ -19,8 +19,11 @@ built into the image with a [customization script](#customization) or installed 
   `snd-soc-tas5782m.ko` ([driver/tas5782m](../driver/tas5782m/README.md)) and
   `mesa-freedreno_<version>_arm64.deb` (with `build-mesa.sh`, dependencies at the top of the script).
   Optional: `vcnl4000.ko` ([driver/vcnl4000](../driver/vcnl4000/README.md)), `venus-core.ko`
-  ([driver/venus](../driver/venus/README.md)), `q6asm.ko` + `q6asm-dai.ko` (both or neither; v0.5:
-  [driver/q6asm](../driver/q6asm/README.md)); for the web layer, `libwpewebkit-2.0-1_<version>_arm64.deb` (with
+  ([driver/venus](../driver/venus/README.md)), `q6asm.ko` + `q6asm-dai.ko` (both or neither;
+  [driver/q6asm](../driver/q6asm/README.md)), and `snd-soc-msm8916-digital.ko` +
+  `apq8053-lenovo-cd-18781y-dmic.dtb` (both or neither;
+  [driver/msm8916-wcd-digital](../driver/msm8916-wcd-digital/README.md)); for the web layer,
+  `libwpewebkit-2.0-1_<version>_arm64.deb` (with
   `build-wpe.sh`); for the front camera, `s5kc505a.ko` and `apq8053-lenovo-cd-18781y-camera.dtb`
   ([driver/s5kc505a](../driver/s5kc505a/README.md), both built by CI).
 
