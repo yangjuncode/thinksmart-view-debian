@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: thinksmart-settings 1.0\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-14 13:29+0800\n"
+"POT-Creation-Date: 2026-12-14 16:54+0800\n"
 "PO-Revision-Date: 2026-12-14 00:00+0000\n"
 "Last-Translator: ThinkSmart View project\n"
 "Language-Team: Chinese\n"
@@ -14,182 +14,248 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
-#: src/thinksmart-settings.c:243 src/thinksmart-settings.c:732
+#: src/thinksmart-settings.c:284 src/thinksmart-settings.c:930
 msgid "Display"
 msgstr "显示"
 
-#: src/thinksmart-settings.c:248
+#: src/thinksmart-settings.c:289
 msgid "Brightness"
 msgstr "亮度"
 
-#: src/thinksmart-settings.c:252
+#: src/thinksmart-settings.c:293
 msgid "30 seconds"
 msgstr "30 秒"
 
-#: src/thinksmart-settings.c:252
+#: src/thinksmart-settings.c:293
 msgid "1 minute"
 msgstr "1 分钟"
 
-#: src/thinksmart-settings.c:252
+#: src/thinksmart-settings.c:293
 msgid "2 minutes"
 msgstr "2 分钟"
 
-#: src/thinksmart-settings.c:252
+#: src/thinksmart-settings.c:293
 msgid "5 minutes"
 msgstr "5 分钟"
 
-#: src/thinksmart-settings.c:252
+#: src/thinksmart-settings.c:293
 msgid "10 minutes"
 msgstr "10 分钟"
 
-#: src/thinksmart-settings.c:252
+#: src/thinksmart-settings.c:293
 msgid "Never"
 msgstr "从不"
 
-#: src/thinksmart-settings.c:254
+#: src/thinksmart-settings.c:295
 msgid "Blank screen after"
 msgstr "无操作后熄屏"
 
-#: src/thinksmart-settings.c:258
+#: src/thinksmart-settings.c:299
 msgid "Compositor DPMS first"
 msgstr "优先使用合成器 DPMS"
 
-#: src/thinksmart-settings.c:258
+#: src/thinksmart-settings.c:299
 msgid "Backlight only"
 msgstr "仅背光"
 
-#: src/thinksmart-settings.c:260
+#: src/thinksmart-settings.c:301
 msgid "Blanking method"
 msgstr "熄屏方式"
 
-#: src/thinksmart-settings.c:265
+#: src/thinksmart-settings.c:306
 msgid "Wake and hold while a person is near"
 msgstr "有人靠近时唤醒并保持亮屏"
 
-#: src/thinksmart-settings.c:269
+#: src/thinksmart-settings.c:310
 msgid "Proximity enter threshold"
 msgstr "接近进入阈值"
 
-#: src/thinksmart-settings.c:273
+#: src/thinksmart-settings.c:314
 msgid "Proximity exit threshold"
 msgstr "接近离开阈值"
 
-#: src/thinksmart-settings.c:276
+#: src/thinksmart-settings.c:317
 msgid "Volume keys"
 msgstr "音量键"
 
-#: src/thinksmart-settings.c:278
+#: src/thinksmart-settings.c:319
 msgid "None"
 msgstr "无"
 
-#: src/thinksmart-settings.c:278
+#: src/thinksmart-settings.c:319
 msgid "Home"
 msgstr "主页"
 
-#: src/thinksmart-settings.c:278
+#: src/thinksmart-settings.c:319
 msgid "Settings"
 msgstr "设置"
 
-#: src/thinksmart-settings.c:278
+#: src/thinksmart-settings.c:319
 msgid "Toggle screen"
 msgstr "切换屏幕"
 
-#: src/thinksmart-settings.c:278
+#: src/thinksmart-settings.c:319
 msgid "Brightness up"
 msgstr "增加亮度"
 
-#: src/thinksmart-settings.c:278
+#: src/thinksmart-settings.c:319
 msgid "Brightness down"
 msgstr "降低亮度"
 
-#: src/thinksmart-settings.c:281
+#: src/thinksmart-settings.c:322
 msgid "Volume Up"
 msgstr "音量加"
 
-#: src/thinksmart-settings.c:286
+#: src/thinksmart-settings.c:327
 msgid "Volume Down"
 msgstr "音量减"
 
-#: src/thinksmart-settings.c:291
+#: src/thinksmart-settings.c:332
 msgid "Both together"
 msgstr "同时按下"
 
-#: src/thinksmart-settings.c:451
+#: src/thinksmart-settings.c:375
+msgid "USB connected. Server running at http://172.16.42.1:8080."
+msgstr "USB 已连接。服务器正在 http://172.16.42.1:8080 运行。"
+
+#: src/thinksmart-settings.c:377
+msgid "USB connected. Server stopped."
+msgstr "USB 已连接。服务器已停止。"
+
+#: src/thinksmart-settings.c:379
+msgid "No USB host connected."
+msgstr "未连接 USB 主机。"
+
+#: src/thinksmart-settings.c:410
+msgid ""
+"USB setup server started. Open http://172.16.42.1:8080 on the connected "
+"computer."
+msgstr "USB 配置服务器已启动。请在已连接的电脑上打开 http://172.16.42.1:8080。"
+
+#: src/thinksmart-settings.c:411
+msgid "USB setup server stopped."
+msgstr "USB 配置服务器已停止。"
+
+#: src/thinksmart-settings.c:414
+msgid "Could not start the USB setup server."
+msgstr "无法启动 USB 配置服务器。"
+
+#: src/thinksmart-settings.c:415
+msgid "Could not stop the USB setup server."
+msgstr "无法停止 USB 配置服务器。"
+
+#: src/thinksmart-settings.c:443
+msgid "Could not run systemctl."
+msgstr "无法运行 systemctl。"
+
+#: src/thinksmart-settings.c:452
+msgid "Starting the USB setup server…"
+msgstr "正在启动 USB 配置服务器…"
+
+#: src/thinksmart-settings.c:452
+msgid "Stopping the USB setup server…"
+msgstr "正在停止 USB 配置服务器…"
+
+#: src/thinksmart-settings.c:481
+msgid "USB setup"
+msgstr "USB 配置"
+
+#: src/thinksmart-settings.c:484
+msgid ""
+"Start a small HTTP server only on the direct USB link. Open http://"
+"172.16.42.1:8080 from the connected computer to configure Wi-Fi, the root "
+"password and ssh public keys. Initial setup needs no password; after "
+"completion the root password is required."
+msgstr "仅在直连 USB 网络上启动一个小型 HTTP 服务器。在已连接的电脑上打开 http://172.16.42.1:8080 配置 Wi-Fi、root 密码和 ssh 公钥。首次初始化不需要密码；完成后需要 root 密码。"
+
+#: src/thinksmart-settings.c:495
+msgid "Start USB setup server"
+msgstr "启动 USB 配置服务器"
+
+#: src/thinksmart-settings.c:496
+msgid "Stop USB setup server"
+msgstr "停止 USB 配置服务器"
+
+#: src/thinksmart-settings.c:640
 msgid "open"
 msgstr "开放"
 
-#: src/thinksmart-settings.c:452
+#: src/thinksmart-settings.c:641
 msgid "  connected"
 msgstr "  已连接"
 
-#: src/thinksmart-settings.c:470
+#: src/thinksmart-settings.c:659
 msgid "Connected. Tap a network to change it."
 msgstr "已连接。点按网络可更改。"
 
-#: src/thinksmart-settings.c:470
+#: src/thinksmart-settings.c:659
 msgid "Tap a network to connect."
 msgstr "点按网络进行连接。"
 
-#: src/thinksmart-settings.c:494
+#: src/thinksmart-settings.c:683
 msgid "Wi-Fi rescan failed."
 msgstr "Wi-Fi 重新扫描失败。"
 
-#: src/thinksmart-settings.c:499
+#: src/thinksmart-settings.c:688
 msgid "Wi-Fi scan failed."
 msgstr "Wi-Fi 扫描失败。"
 
-#: src/thinksmart-settings.c:502
+#: src/thinksmart-settings.c:691
 msgid "Connected."
 msgstr "已连接。"
 
-#: src/thinksmart-settings.c:505
+#: src/thinksmart-settings.c:694
 msgid "Connection failed."
 msgstr "连接失败。"
 
-#: src/thinksmart-settings.c:533
+#: src/thinksmart-settings.c:722
 msgid "Could not start NetworkManager."
 msgstr "无法启动 NetworkManager。"
 
-#: src/thinksmart-settings.c:545
+#: src/thinksmart-settings.c:734
 msgid "Scanning Wi-Fi networks…"
 msgstr "正在扫描 Wi-Fi 网络…"
 
-#: src/thinksmart-settings.c:573
+#: src/thinksmart-settings.c:767
 msgid "Enter a network name."
 msgstr "请输入网络名称。"
 
-#: src/thinksmart-settings.c:586
+#: src/thinksmart-settings.c:780
 msgid "Connecting…"
 msgstr "正在连接…"
 
-#: src/thinksmart-settings.c:619
+#: src/thinksmart-settings.c:814
 msgid "Connect to Wi-Fi"
 msgstr "连接 Wi-Fi"
 
-#: src/thinksmart-settings.c:629
+#: src/thinksmart-settings.c:824
 msgid "Network"
 msgstr "网络"
 
-#: src/thinksmart-settings.c:633
+#: src/thinksmart-settings.c:828
 msgid "Password (leave empty for an open network)"
 msgstr "密码（开放网络请留空）"
 
-#: src/thinksmart-settings.c:641
+#: src/thinksmart-settings.c:836
 msgid "Cancel"
 msgstr "取消"
 
-#: src/thinksmart-settings.c:642
+#: src/thinksmart-settings.c:837
 msgid "Connect"
 msgstr "连接"
 
-#: src/thinksmart-settings.c:667 src/thinksmart-settings.c:733
+#: src/thinksmart-settings.c:862 src/thinksmart-settings.c:931
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
 
-#: src/thinksmart-settings.c:669
+#: src/thinksmart-settings.c:864
 msgid "Scan"
 msgstr "扫描"
 
-#: src/thinksmart-settings.c:724
+#: src/thinksmart-settings.c:921
 msgid "ThinkSmart Settings"
 msgstr "ThinkSmart 设置"
+
+#: src/thinksmart-settings.c:932
+msgid "USB"
+msgstr "USB"

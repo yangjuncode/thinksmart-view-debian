@@ -504,6 +504,9 @@ PYXML
     done
     grep -q '^Exec=/usr/local/bin/thinksmart-settings --wifi$' "$V/usr/local/share/applications/thinksmart-network.desktop" \
         && ok "network launcher opens the GTK settings Wi-Fi page" || no "thinksmart-network.desktop does not open thinksmart-settings --wifi"
+    grep -a -q 'Start USB setup server' "$V/usr/local/bin/thinksmart-settings" \
+        && grep -a -q 'No USB host connected.' "$V/usr/local/bin/thinksmart-settings" \
+        && ok "GTK settings contains the USB setup control page" || no "GTK settings USB setup control page"
     ! installed nm-connection-editor && ok "nm-connection-editor not installed (GTK settings covers Wi-Fi)" \
         || no "nm-connection-editor installed despite the smaller GTK settings path"
     [ "$(readlink "$V/usr/share/terminfo/x/xterm-kitty")" = /usr/share/terminfo/k/kitty ] \

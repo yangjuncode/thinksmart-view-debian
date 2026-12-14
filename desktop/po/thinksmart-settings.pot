@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-14 13:29+0800\n"
+"POT-Creation-Date: 2026-12-14 16:54+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,182 +17,248 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: src/thinksmart-settings.c:243 src/thinksmart-settings.c:732
+#: src/thinksmart-settings.c:284 src/thinksmart-settings.c:930
 msgid "Display"
 msgstr ""
 
-#: src/thinksmart-settings.c:248
+#: src/thinksmart-settings.c:289
 msgid "Brightness"
 msgstr ""
 
-#: src/thinksmart-settings.c:252
+#: src/thinksmart-settings.c:293
 msgid "30 seconds"
 msgstr ""
 
-#: src/thinksmart-settings.c:252
+#: src/thinksmart-settings.c:293
 msgid "1 minute"
 msgstr ""
 
-#: src/thinksmart-settings.c:252
+#: src/thinksmart-settings.c:293
 msgid "2 minutes"
 msgstr ""
 
-#: src/thinksmart-settings.c:252
+#: src/thinksmart-settings.c:293
 msgid "5 minutes"
 msgstr ""
 
-#: src/thinksmart-settings.c:252
+#: src/thinksmart-settings.c:293
 msgid "10 minutes"
 msgstr ""
 
-#: src/thinksmart-settings.c:252
+#: src/thinksmart-settings.c:293
 msgid "Never"
 msgstr ""
 
-#: src/thinksmart-settings.c:254
+#: src/thinksmart-settings.c:295
 msgid "Blank screen after"
 msgstr ""
 
-#: src/thinksmart-settings.c:258
+#: src/thinksmart-settings.c:299
 msgid "Compositor DPMS first"
 msgstr ""
 
-#: src/thinksmart-settings.c:258
+#: src/thinksmart-settings.c:299
 msgid "Backlight only"
 msgstr ""
 
-#: src/thinksmart-settings.c:260
+#: src/thinksmart-settings.c:301
 msgid "Blanking method"
 msgstr ""
 
-#: src/thinksmart-settings.c:265
+#: src/thinksmart-settings.c:306
 msgid "Wake and hold while a person is near"
 msgstr ""
 
-#: src/thinksmart-settings.c:269
+#: src/thinksmart-settings.c:310
 msgid "Proximity enter threshold"
 msgstr ""
 
-#: src/thinksmart-settings.c:273
+#: src/thinksmart-settings.c:314
 msgid "Proximity exit threshold"
 msgstr ""
 
-#: src/thinksmart-settings.c:276
+#: src/thinksmart-settings.c:317
 msgid "Volume keys"
 msgstr ""
 
-#: src/thinksmart-settings.c:278
+#: src/thinksmart-settings.c:319
 msgid "None"
 msgstr ""
 
-#: src/thinksmart-settings.c:278
+#: src/thinksmart-settings.c:319
 msgid "Home"
 msgstr ""
 
-#: src/thinksmart-settings.c:278
+#: src/thinksmart-settings.c:319
 msgid "Settings"
 msgstr ""
 
-#: src/thinksmart-settings.c:278
+#: src/thinksmart-settings.c:319
 msgid "Toggle screen"
 msgstr ""
 
-#: src/thinksmart-settings.c:278
+#: src/thinksmart-settings.c:319
 msgid "Brightness up"
 msgstr ""
 
-#: src/thinksmart-settings.c:278
+#: src/thinksmart-settings.c:319
 msgid "Brightness down"
 msgstr ""
 
-#: src/thinksmart-settings.c:281
+#: src/thinksmart-settings.c:322
 msgid "Volume Up"
 msgstr ""
 
-#: src/thinksmart-settings.c:286
+#: src/thinksmart-settings.c:327
 msgid "Volume Down"
 msgstr ""
 
-#: src/thinksmart-settings.c:291
+#: src/thinksmart-settings.c:332
 msgid "Both together"
 msgstr ""
 
-#: src/thinksmart-settings.c:451
-msgid "open"
+#: src/thinksmart-settings.c:375
+msgid "USB connected. Server running at http://172.16.42.1:8080."
+msgstr ""
+
+#: src/thinksmart-settings.c:377
+msgid "USB connected. Server stopped."
+msgstr ""
+
+#: src/thinksmart-settings.c:379
+msgid "No USB host connected."
+msgstr ""
+
+#: src/thinksmart-settings.c:410
+msgid ""
+"USB setup server started. Open http://172.16.42.1:8080 on the connected "
+"computer."
+msgstr ""
+
+#: src/thinksmart-settings.c:411
+msgid "USB setup server stopped."
+msgstr ""
+
+#: src/thinksmart-settings.c:414
+msgid "Could not start the USB setup server."
+msgstr ""
+
+#: src/thinksmart-settings.c:415
+msgid "Could not stop the USB setup server."
+msgstr ""
+
+#: src/thinksmart-settings.c:443
+msgid "Could not run systemctl."
 msgstr ""
 
 #: src/thinksmart-settings.c:452
-msgid "  connected"
+msgid "Starting the USB setup server…"
 msgstr ""
 
-#: src/thinksmart-settings.c:470
-msgid "Connected. Tap a network to change it."
+#: src/thinksmart-settings.c:452
+msgid "Stopping the USB setup server…"
 msgstr ""
 
-#: src/thinksmart-settings.c:470
-msgid "Tap a network to connect."
+#: src/thinksmart-settings.c:481
+msgid "USB setup"
 msgstr ""
 
-#: src/thinksmart-settings.c:494
-msgid "Wi-Fi rescan failed."
+#: src/thinksmart-settings.c:484
+msgid ""
+"Start a small HTTP server only on the direct USB link. Open http://"
+"172.16.42.1:8080 from the connected computer to configure Wi-Fi, the root "
+"password and ssh public keys. Initial setup needs no password; after "
+"completion the root password is required."
 msgstr ""
 
-#: src/thinksmart-settings.c:499
-msgid "Wi-Fi scan failed."
+#: src/thinksmart-settings.c:495
+msgid "Start USB setup server"
 msgstr ""
 
-#: src/thinksmart-settings.c:502
-msgid "Connected."
+#: src/thinksmart-settings.c:496
+msgid "Stop USB setup server"
 msgstr ""
 
-#: src/thinksmart-settings.c:505
-msgid "Connection failed."
-msgstr ""
-
-#: src/thinksmart-settings.c:533
-msgid "Could not start NetworkManager."
-msgstr ""
-
-#: src/thinksmart-settings.c:545
-msgid "Scanning Wi-Fi networks…"
-msgstr ""
-
-#: src/thinksmart-settings.c:573
-msgid "Enter a network name."
-msgstr ""
-
-#: src/thinksmart-settings.c:586
-msgid "Connecting…"
-msgstr ""
-
-#: src/thinksmart-settings.c:619
-msgid "Connect to Wi-Fi"
-msgstr ""
-
-#: src/thinksmart-settings.c:629
-msgid "Network"
-msgstr ""
-
-#: src/thinksmart-settings.c:633
-msgid "Password (leave empty for an open network)"
+#: src/thinksmart-settings.c:640
+msgid "open"
 msgstr ""
 
 #: src/thinksmart-settings.c:641
+msgid "  connected"
+msgstr ""
+
+#: src/thinksmart-settings.c:659
+msgid "Connected. Tap a network to change it."
+msgstr ""
+
+#: src/thinksmart-settings.c:659
+msgid "Tap a network to connect."
+msgstr ""
+
+#: src/thinksmart-settings.c:683
+msgid "Wi-Fi rescan failed."
+msgstr ""
+
+#: src/thinksmart-settings.c:688
+msgid "Wi-Fi scan failed."
+msgstr ""
+
+#: src/thinksmart-settings.c:691
+msgid "Connected."
+msgstr ""
+
+#: src/thinksmart-settings.c:694
+msgid "Connection failed."
+msgstr ""
+
+#: src/thinksmart-settings.c:722
+msgid "Could not start NetworkManager."
+msgstr ""
+
+#: src/thinksmart-settings.c:734
+msgid "Scanning Wi-Fi networks…"
+msgstr ""
+
+#: src/thinksmart-settings.c:767
+msgid "Enter a network name."
+msgstr ""
+
+#: src/thinksmart-settings.c:780
+msgid "Connecting…"
+msgstr ""
+
+#: src/thinksmart-settings.c:814
+msgid "Connect to Wi-Fi"
+msgstr ""
+
+#: src/thinksmart-settings.c:824
+msgid "Network"
+msgstr ""
+
+#: src/thinksmart-settings.c:828
+msgid "Password (leave empty for an open network)"
+msgstr ""
+
+#: src/thinksmart-settings.c:836
 msgid "Cancel"
 msgstr ""
 
-#: src/thinksmart-settings.c:642
+#: src/thinksmart-settings.c:837
 msgid "Connect"
 msgstr ""
 
-#: src/thinksmart-settings.c:667 src/thinksmart-settings.c:733
+#: src/thinksmart-settings.c:862 src/thinksmart-settings.c:931
 msgid "Wi-Fi"
 msgstr ""
 
-#: src/thinksmart-settings.c:669
+#: src/thinksmart-settings.c:864
 msgid "Scan"
 msgstr ""
 
-#: src/thinksmart-settings.c:724
+#: src/thinksmart-settings.c:921
 msgid "ThinkSmart Settings"
+msgstr ""
+
+#: src/thinksmart-settings.c:932
+msgid "USB"
 msgstr ""

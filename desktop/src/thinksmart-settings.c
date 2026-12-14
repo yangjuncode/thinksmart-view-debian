@@ -13,6 +13,9 @@
 
 #define SCREENCTL "/usr/local/sbin/thinksmart-screen"
 #define NMCLI "/usr/bin/nmcli"
+#define SYSTEMCTL "/usr/bin/systemctl"
+#define USBSETUP_SERVICE "thinksmart-usbsetup.service"
+#define USBSETUP_URL "http://172.16.42.1:8080"
 
 typedef struct {
     GtkWindow *window;
@@ -30,8 +33,15 @@ typedef struct {
     GtkLabel *wifi_status;
     GtkSpinner *wifi_spinner;
     GtkButton *scan_button;
+    GtkLabel *usb_state_label;
+    GtkLabel *usb_message_label;
+    GtkSpinner *usb_spinner;
+    GtkButton *usb_start_button;
+    GtkButton *usb_stop_button;
     bool loading;
+    bool usb_busy;
     bool start_on_wifi;
+    bool start_on_usb;
     guint brightness_source;
     int pending_brightness;
 } SettingsApp;
@@ -58,6 +68,17 @@ typedef struct {
     char *ssid;
     bool secured;
 } ConnectDialog;
+
+typedef enum {
+    USB_TASK_START,
+    USB_TASK_STOP,
+} UsbTaskType;
+
+typedef struct {
+    SettingsApp *app;
+    UsbTaskType type;
+    GSubprocess *process;
+} UsbTask;
 
 static void wifi_start_scan(SettingsApp *app);
 static void wifi_scan_list(SettingsApp *app);
@@ -101,6 +122,26 @@ static void screen_set_int(const char *key, int value)
     char text[32];
     snprintf(text, sizeof(text), "%d", value);
     screen_set_value(key, text);
+}
+
+static bool usb_connected(void)
+{
+    FILE *file = fopen("/sys/class/net/usb0/carrier", "r");
+    int carrier;
+    if (!file)
+        return false;
+    carrier = fgetc(file);
+    fclose(file);
+    return carrier == '1';
+}
+
+static bool usb_service_active(void)
+{
+    char *argv[] = { (char *)SYSTEMCTL, (char *)"is-active", (char *)"--quiet", (char *)USBSETUP_SERVICE, NULL };
+    int status = 0;
+    if (!g_spawn_sync(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL, &status, NULL))
+        return false;
+    return g_spawn_check_wait_status(status, NULL);
 }
 
 static const int timeout_values[] = { 30000, 60000, 120000, 300000, 600000, 0 };
@@ -320,6 +361,154 @@ static void load_display_settings(SettingsApp *app)
         gtk_drop_down_set_selected(app->both_action_dropdown,
             (guint)index_for_string(action_values, G_N_ELEMENTS(action_values), buffer));
     app->loading = false;
+}
+
+static gboolean usb_refresh(void *data)
+{
+    SettingsApp *app = data;
+    bool connected = usb_connected();
+    bool active = usb_service_active();
+    bool can_control = connected && !app->usb_busy;
+    const char *state;
+
+    if (active)
+        state = _("USB connected. Server running at http://172.16.42.1:8080.");
+    else if (connected)
+        state = _("USB connected. Server stopped.");
+    else
+        state = _("No USB host connected.");
+    gtk_label_set_text(app->usb_state_label, state);
+    gtk_widget_set_sensitive(GTK_WIDGET(app->usb_start_button), can_control && !active);
+    gtk_widget_set_sensitive(GTK_WIDGET(app->usb_stop_button), can_control && active);
+    return G_SOURCE_CONTINUE;
+}
+
+static void usb_task_free(UsbTask *task)
+{
+    if (!task)
+        return;
+    if (task->process)
+        g_object_unref(task->process);
+    g_free(task);
+}
+
+static void usb_task_ready(GObject *source, GAsyncResult *result, void *data)
+{
+    UsbTask *task = data;
+    SettingsApp *app = task->app;
+    char *output = NULL;
+    char *error_output = NULL;
+    GError *error = NULL;
+    bool ok = g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &output, &error_output, &error);
+    bool exited = g_subprocess_get_if_exited(G_SUBPROCESS(source)) && g_subprocess_get_exit_status(G_SUBPROCESS(source)) == 0;
+
+    app->usb_busy = false;
+    gtk_spinner_stop(app->usb_spinner);
+    if (ok && exited) {
+        gtk_label_set_text(app->usb_message_label,
+            task->type == USB_TASK_START
+                ? _("USB setup server started. Open http://172.16.42.1:8080 on the connected computer.")
+                : _("USB setup server stopped."));
+    } else {
+        const char *fallback = task->type == USB_TASK_START
+            ? _("Could not start the USB setup server.")
+            : _("Could not stop the USB setup server.");
+        gtk_label_set_text(app->usb_message_label,
+            error_output && *error_output ? error_output : (error ? error->message : fallback));
+    }
+    if (error)
+        g_error_free(error);
+    g_free(output);
+    g_free(error_output);
+    usb_refresh(app);
+    usb_task_free(task);
+}
+
+static void usb_systemctl(SettingsApp *app, UsbTaskType type)
+{
+    const char *const argv[] = {
+        SYSTEMCTL, type == USB_TASK_START ? "start" : "stop", USBSETUP_SERVICE, NULL,
+    };
+    GError *error = NULL;
+    UsbTask *task = g_new0(UsbTask, 1);
+    GSubprocessLauncher *launcher;
+
+    task->app = app;
+    task->type = type;
+    launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE);
+    g_subprocess_launcher_setenv(launcher, "LC_ALL", "C", TRUE);
+    task->process = g_subprocess_launcher_spawnv(launcher, argv, &error);
+    g_object_unref(launcher);
+    if (!task->process) {
+        gtk_label_set_text(app->usb_message_label, error ? error->message : _("Could not run systemctl."));
+        if (error)
+            g_error_free(error);
+        usb_task_free(task);
+        return;
+    }
+    app->usb_busy = true;
+    gtk_spinner_start(app->usb_spinner);
+    gtk_label_set_text(app->usb_message_label,
+        type == USB_TASK_START ? _("Starting the USB setup server…") : _("Stopping the USB setup server…"));
+    usb_refresh(app);
+    g_subprocess_communicate_utf8_async(task->process, NULL, NULL, usb_task_ready, task);
+}
+
+static void usb_start_clicked(GtkButton *button, void *data)
+{
+    (void)button;
+    usb_systemctl(data, USB_TASK_START);
+}
+
+static void usb_stop_clicked(GtkButton *button, void *data)
+{
+    (void)button;
+    usb_systemctl(data, USB_TASK_STOP);
+}
+
+static GtkWidget *build_usb_page(SettingsApp *app)
+{
+    GtkWidget *scrolled = gtk_scrolled_window_new();
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 18);
+    GtkWidget *state_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
+    GtkWidget *explanation;
+
+    gtk_widget_set_margin_start(box, 24);
+    gtk_widget_set_margin_end(box, 24);
+    gtk_widget_set_margin_top(box, 20);
+    gtk_widget_set_margin_bottom(box, 24);
+    gtk_box_append(GTK_BOX(box), label_widget(_("USB setup"), true));
+
+    explanation = label_widget(
+        _("Start a small HTTP server only on the direct USB link. Open http://172.16.42.1:8080 from the connected computer to configure Wi-Fi, the root password and ssh public keys. Initial setup needs no password; after completion the root password is required."), false);
+    gtk_label_set_wrap(GTK_LABEL(explanation), true);
+    gtk_box_append(GTK_BOX(box), explanation);
+
+    app->usb_state_label = GTK_LABEL(label_widget("", false));
+    gtk_widget_set_hexpand(GTK_WIDGET(app->usb_state_label), true);
+    app->usb_spinner = GTK_SPINNER(gtk_spinner_new());
+    gtk_box_append(GTK_BOX(state_row), GTK_WIDGET(app->usb_state_label));
+    gtk_box_append(GTK_BOX(state_row), GTK_WIDGET(app->usb_spinner));
+    gtk_box_append(GTK_BOX(box), state_row);
+
+    app->usb_start_button = GTK_BUTTON(gtk_button_new_with_label(_("Start USB setup server")));
+    app->usb_stop_button = GTK_BUTTON(gtk_button_new_with_label(_("Stop USB setup server")));
+    gtk_widget_add_css_class(GTK_WIDGET(app->usb_start_button), "suggested-action");
+    gtk_widget_set_sensitive(GTK_WIDGET(app->usb_start_button), false);
+    gtk_widget_set_sensitive(GTK_WIDGET(app->usb_stop_button), false);
+    gtk_box_append(GTK_BOX(buttons), GTK_WIDGET(app->usb_start_button));
+    gtk_box_append(GTK_BOX(buttons), GTK_WIDGET(app->usb_stop_button));
+    gtk_box_append(GTK_BOX(box), buttons);
+    g_signal_connect(app->usb_start_button, "clicked", G_CALLBACK(usb_start_clicked), app);
+    g_signal_connect(app->usb_stop_button, "clicked", G_CALLBACK(usb_stop_clicked), app);
+
+    app->usb_message_label = GTK_LABEL(label_widget("", false));
+    gtk_label_set_wrap(app->usb_message_label, true);
+    gtk_box_append(GTK_BOX(box), GTK_WIDGET(app->usb_message_label));
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), box);
+    return scrolled;
 }
 
 static void wifi_task_free(WifiTask *task)
@@ -717,12 +906,14 @@ static void activate(GtkApplication *gtk_app, void *data)
     (void)data;
     SettingsApp *app = g_new0(SettingsApp, 1);
     app->start_on_wifi = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(gtk_app), "start-on-wifi"));
+    app->start_on_usb = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(gtk_app), "start-on-usb"));
     GtkWidget *window;
     GtkWidget *outer;
     GtkWidget *switcher;
     GtkWidget *stack;
     GtkWidget *display_page;
     GtkWidget *wifi_page;
+    GtkWidget *usb_page;
 
     load_css();
     window = gtk_application_window_new(gtk_app);
@@ -735,10 +926,14 @@ static void activate(GtkApplication *gtk_app, void *data)
     gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
     display_page = build_display_page(app);
     wifi_page = build_wifi_page(app);
+    usb_page = build_usb_page(app);
     gtk_stack_add_titled(GTK_STACK(stack), display_page, "display", _("Display"));
     gtk_stack_add_titled(GTK_STACK(stack), wifi_page, "wifi", _("Wi-Fi"));
+    gtk_stack_add_titled(GTK_STACK(stack), usb_page, "usb", _("USB"));
     if (app->start_on_wifi)
         gtk_stack_set_visible_child_name(GTK_STACK(stack), "wifi");
+    if (app->start_on_usb)
+        gtk_stack_set_visible_child_name(GTK_STACK(stack), "usb");
     switcher = gtk_stack_switcher_new();
     gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(stack));
     gtk_widget_set_halign(switcher, GTK_ALIGN_CENTER);
@@ -749,6 +944,8 @@ static void activate(GtkApplication *gtk_app, void *data)
     gtk_window_set_child(GTK_WINDOW(window), outer);
 
     load_display_settings(app);
+    usb_refresh(app);
+    g_timeout_add(2000, usb_refresh, app);
     gtk_window_present(GTK_WINDOW(window));
     gtk_window_maximize(GTK_WINDOW(window));
     wifi_start_scan(app);
@@ -759,6 +956,7 @@ int main(int argc, char **argv)
     GtkApplication *app;
     int status;
     bool start_on_wifi = false;
+    bool start_on_usb = false;
     setlocale(LC_ALL, "");
     bindtextdomain("thinksmart-settings", "/usr/local/share/locale");
     bind_textdomain_codeset("thinksmart-settings", "UTF-8");
@@ -769,10 +967,16 @@ int main(int argc, char **argv)
             memmove(&argv[i], &argv[i + 1], (size_t)(argc - i) * sizeof(char *));
             argc--;
             i--;
+        } else if (!strcmp(argv[i], "--usb")) {
+            start_on_usb = true;
+            memmove(&argv[i], &argv[i + 1], (size_t)(argc - i) * sizeof(char *));
+            argc--;
+            i--;
         }
     }
     app = gtk_application_new("org.thinksmart.Settings", G_APPLICATION_DEFAULT_FLAGS);
     g_object_set_data(G_OBJECT(app), "start-on-wifi", GINT_TO_POINTER(start_on_wifi));
+    g_object_set_data(G_OBJECT(app), "start-on-usb", GINT_TO_POINTER(start_on_usb));
     g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
     status = g_application_run(G_APPLICATION(app), argc, argv);
     g_object_unref(app);
