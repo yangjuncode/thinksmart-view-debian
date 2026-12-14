@@ -78,7 +78,7 @@ PACKAGES="systemd systemd-sysv systemd-timesyncd udev kmod dbus
   network-manager wpasupplicant openssh-server nftables avahi-daemon
   alsa-utils alsa-ucm-conf python3 python3-venv python3-pip
   iproute2 iputils-ping iw curl ca-certificates less vim-tiny procps tzdata locales e2fsprogs
-  fonts-dejavu-core dmsetup"
+  fonts-dejavu-core fonts-symbola wlopm dmsetup"
 # AIRPLAY=1: what an AirPlay receiver built on UxPlay needs at run time (the receiver itself comes with the
 # application): GStreamer with its base (appsrc, audioconvert), good (v4l2 decoders on venus, capssetter) and libav
 # (AAC, ALAC) plugins, libplist and avahi's dns_sd compatibility library. Of the bad plugins it needs only h264parse
