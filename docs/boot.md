@@ -111,24 +111,31 @@ change. The `SLOW` branch, forced with a threshold of 0, logged the samples and 
 ## System
 
 Debian 13 trixie arm64, `minbase` + `--no-install-recommends`: systemd, udev, NetworkManager + wpasupplicant,
-OpenSSH, nftables, avahi, ALSA utils + UCM, Python 3.13, DejaVu fonts, dmsetup. Headless by default, no PipeWire. GPU: reduced Mesa (freedreno, EGL, GBM,
-OpenGL ES, no LLVM), the package `mesa-freedreno` in `/usr/lib/aarch64-linux-gnu`, behind Debian's libglvnd
-(`libegl1`, `libgles2`). Optional touch desktop (`DESKTOP=1`): labwc, rofi, waybar, foot, wvkbd, wayvnc on localhost,
-the launcher watchdog, display/proximity daemon and GTK4 settings application ([desktop.md](desktop.md)). Optional web layer (`WEB=1`): WPE WebKit 2.54 with bubblewrap. Optional AirPlay runtime
-(`AIRPLAY=1`): GStreamer base/good/libav plugins and two of the bad ones, libplist, avahi's dns_sd library. Journal
-in RAM (volatile, compressed, at most 64 MB or three days); `/var/tmp` and `/var/log` are tmpfs with 256 MB upper bounds. About
-470 MB used on root without the optional layers, ~1.7 GB of RAM free.
+OpenSSH, nftables, avahi, ALSA utils + UCM, Python 3.13, DejaVu fonts, dmsetup. No PipeWire. GPU: reduced Mesa
+(freedreno, EGL, GBM, OpenGL ES, no LLVM), the package `mesa-freedreno` in `/usr/lib/aarch64-linux-gnu`, behind
+Debian's libglvnd (`libegl1`, `libgles2`). Default touch desktop (`DESKTOP=1`): labwc, rofi, waybar, foot, wvkbd,
+wayvnc on localhost, the launcher watchdog, display/proximity daemon and GTK4 settings application
+([desktop.md](desktop.md)); `DESKTOP=0` is the explicit headless build. Optional web layer (`WEB=1`): WPE WebKit 2.54
+with bubblewrap. Optional AirPlay runtime (`AIRPLAY=1`): GStreamer base/good/libav plugins and two of the bad ones,
+libplist, avahi's dns_sd library. Journal in RAM (volatile, compressed, at most 64 MB or three days); `/var/tmp` and
+`/var/log` are tmpfs with 256 MB upper bounds. About 470 MB used on root without the optional layers, ~1.7 GB of RAM
+free.
 
 - **Users**: root only (ssh with keys only; optional password for the login on the screen). Applications create
   their own users.
-- **Wi-Fi**: one NetworkManager profile from `config.env`, infinite retries, power saving off, optional fixed MAC.
+- **Wi-Fi**: clean by default and configured from the desktop or the USB setup server; a private image can preseed
+  one NetworkManager profile from `config.env` (infinite retries, power saving off, optional fixed MAC).
   `NetworkManager-wait-online` is disabled.
+- **USB recovery network**: `thinksmart-usbnet.service` creates the CDC-NCM gadget before networking; `usb0` is
+  `172.16.42.1/24`, with `systemd-networkd` providing a point-to-point DHCP address to the USB host but no DNS or
+  default route. NetworkManager deliberately ignores `usb0`.
 - **Memory**: `thinksmart-zram.service` creates a 1900M lz4 compressed swap device in RAM (`/dev/zram0`, priority
   100); `vm.swappiness=100` and `vm.page-cluster=0` in `/etc/sysctl.d/99-zram.conf`. Only compressed stored pages
   consume RAM. `options msm enable_eviction=N` in `/etc/modprobe.d/msm-eviction.conf` keeps GPU GEM buffers resident:
   without swap that eviction path never ran, and it is not needed for ordinary application memory to use zram.
 - **Firewall**: inbound only loopback, replies, ICMP, DHCPv6, port 22 (plus `LAN_TCP_PORTS` of `config.env`) and mDNS
-  (UDP 5353) from `LAN_V4`/`LAN_V6`. Applications add their own rules as `/etc/nftables.d/*.nft` (rule lines of the
+  (UDP 5353) from `LAN_V4`/`LAN_V6`; independently, ssh and the temporary setup port 8080 are accepted only on
+  `usb0`. Applications add their own rules as `/etc/nftables.d/*.nft` (rule lines of the
   input chain, with `$LAN_V4`/`$LAN_V6`; see the README in that directory), so they bring their ports with them
   instead of the image's configuration.
 - **mDNS**: `avahi-daemon` answers for `<hostname>.local` and lets applications announce services (AirPlay, …).
@@ -147,8 +154,10 @@ in RAM (volatile, compressed, at most 64 MB or three days); `/var/tmp` and `/var
   (`/etc/asound.conf`, pcm `speaker`, control `Master`, also the `default` pcm; converted to 16 bit, see known-issues) at 100%. `alsa-restore`/`alsa-state` are
   masked.
 - **Services**: `msm-firmware-loader`, `thinksmart-audio`, `thinksmart-boot-report` and its `-done` unit
-  ([above](#boot-report)), `thinksmart-zram`,
-  NetworkManager, ssh, timesyncd, nftables, avahi-daemon; login on the screen (`getty@tty1`).
+  ([above](#boot-report)), `thinksmart-zram`, `thinksmart-usbnet`, first-boot `thinksmart-ssh-hostkeys`,
+  NetworkManager, systemd-networkd, ssh, timesyncd, nftables, avahi-daemon. With `DESKTOP=1` the graphical target
+  starts `thinksmart-labwc` and `thinksmart-screen` instead of a login getty on tty1; with `DESKTOP=0` the getty
+  remains.
 - **Splash** (optional, done by an application): the screen is free about 12 s after the kernel starts (17.5 s
   in v0.3, [above](#boot-time)). The framebuffer is `/dev/fb0` (800×1280, BGRX); a unit with
   `DefaultDependencies=no` that loads `msm` and the panel module itself (without waiting for udev) and copies a

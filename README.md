@@ -2,10 +2,10 @@
 
 Run an **ultra-light Debian 13** on the **Lenovo ThinkSmart View** (CD-18781Y, the 8" Teams/Zoom desk display), with
 working **screen, touch, GPU, speaker, microphones, Wi-Fi, sensors and hardware video decoder**. No Android, no
-browser: a clean Linux base, headless by default, for whatever you want to build on it — a voice assistant, a
-smart-home panel, a clock, a kiosk. Two optional layers add what some applications need: a web engine (WPE WebKit) to
-show web pages, and the GStreamer runtime of an AirPlay receiver (UxPlay) for music and screen mirroring; other
-optional layers turn on the front camera or a small local touch desktop.
+browser: a clean Linux base with a small local touch desktop by default (`DESKTOP=0` remains the headless option),
+for whatever you want to build on it — a voice assistant, a smart-home panel, a clock, a kiosk. Two optional layers
+add what some applications need: a web engine (WPE WebKit) to show web pages, and the GStreamer runtime of an AirPlay
+receiver (UxPlay) for music and screen mirroring; another optional layer turns on the front camera.
 
 <p align="center"><img src="docs/images/thinksmart-view.png" width="720" alt="A ThinkSmart View in landscape showing fastfetch: Debian GNU/Linux 13 (trixie) aarch64, kernel 7.1.3-msm8953, GPU freedreno FD506"></p>
 <p align="center"><sub>The ThinkSmart View running this system: the real <code>fastfetch</code> output (v0.1, no application
@@ -36,7 +36,7 @@ application:
 |---|---|
 | 🪶 **~190 MB of RAM** | used by the whole system, kernel included, with no application running: ~1.7 GB left for yours |
 | 📦 **~220 Debian packages** | ~470 MB on disk with kernel modules and GPU drivers; the compressed image is ~185 MB |
-| ⚙️ **A handful of services** | systemd, journald, udev, NetworkManager, wpa_supplicant, ssh, timesyncd, nftables, avahi (mDNS), plus the audio and light sensor setup. No desktop, no display server, no browser |
+| ⚙️ **A handful of services** | systemd, journald, udev, NetworkManager, wpa_supplicant, ssh, timesyncd, nftables, avahi (mDNS), plus the audio and light sensor setup. No browser; the default touch desktop is a small labwc/GTK layer, and `DESKTOP=0` removes it |
 | ⏱️ **~14 s boot** | 6 s kernel and initramfs, 8 s userspace (`systemd-analyze`; 24 s in v0.3) |
 | 🎮 **GPU without the weight** | Mesa built for this GPU only and without LLVM: ~22 MB instead of the ~170 MB of Debian's Mesa |
 | 🧱 **Plain Debian** | apt and Debian's security updates, systemd, nothing custom to learn; the whole image comes from one script you can read |
@@ -59,11 +59,11 @@ v0.4).</sub>
 | 📷 **Front camera (optional)** | Samsung S5KC505A with jethac's driver (plus flip controls) and a patched DTB: raw RAW10 frames up to 2608×1960 through V4L2, libcamera 0.7 with auto exposure and the GPU debayering, upright, ~14 fps at 2560×1600 (`CAMERA=1`, or [by hand](driver/s5kc505a/README.md#installing)) |
 | 🔊 **Speaker** | TAS5782M amplifier with the out-of-tree driver, hardware volume (`Speaker Amp Master`), 16-bit playback |
 | 🎙️ **Microphones** | two digital microphones, ready for wake word and speech recognition |
-| 📶 **Wi-Fi** | QCA9379 (ath10k), NetworkManager profile from the build config |
+| 📶 **Wi-Fi** | QCA9379 (ath10k), clean by default and configurable from the desktop or USB setup server; a personal NetworkManager profile can still be preseeded |
 | 🧭 **Sensors and keys** | BMA253 accelerometer (rotation), VCNL4200 ambient light and proximity, Vol+ / Vol− keys, camera shutter switch |
-| 🔒 **Access** | ssh with keys only, nftables firewall open only to your LAN |
+| 🔒 **Access** | ssh with keys only, nftables firewall open only to your LAN; USB-NCM recovery networking (`172.16.42.1`) with a manually started setup server for Wi-Fi, root password and ssh keys |
 | 🌙 **Suspend** | `systemctl suspend`: under 0.5 W, Vol+ / Vol− or an RTC alarm wake it |
-| 🚀 **Headless boot** | ready in ~14 s, survives without a keyboard (no emergency-mode dead ends) |
+| 🚀 **Appliance boot** | ready in seconds and survives without a keyboard (no emergency-mode dead ends); the touch desktop starts by default |
 | 🧩 **Your app on top** | a customization hook adds your application to the image at build time |
 
 Not yet: camera tuning. `poweroff` does not stay off with the power supply plugged in (use suspend, or `systemctl

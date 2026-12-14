@@ -123,6 +123,14 @@ launcher uses. Passwords are passed directly as subprocess arguments, never thro
 written by the application itself; NetworkManager stores the resulting system connection with its normal root-only
 permissions.
 
+The USB page controls `thinksmart-usbsetup.service`. It shows whether a USB host is connected and whether the server
+is running; without a USB host the controls are disabled. **Start USB setup server** is a deliberate local action:
+the HTTP server is not enabled at boot and does not appear merely because a cable is inserted. It binds only
+`172.16.42.1:8080` on the point-to-point USB link, exits when USB disconnects, and can be stopped from the same page.
+On a clean device the first setup page is open so Wi-Fi, the root password and ssh keys can be installed. Setting a
+root password is required before completion; afterwards the browser page requires that root password even though ssh
+password authentication remains disabled. `thinksmart-settings --usb` opens directly on the USB page.
+
 ## Building
 
 The C programs are never compiled on the device. Build them in a Debian trixie container or host with the arm64

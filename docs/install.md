@@ -152,11 +152,14 @@ chmod 600 image/config.env
 nano image/config.env
 ```
 
-Set at least `WIFI_SSID`, `WIFI_PSK`, `WIFI_COUNTRY`, `TIMEZONE`, `SSH_AUTHORIZED_KEYS_FILE` (absolute path such
-as `/home/YOU/.ssh/id_ed25519.pub`: under `sudo`, `$HOME` is root's) and `LAN_V4` (your home network). Optional: `LAN_TCP_PORTS` (ports of your application; or let the application install its own
-rules in `/etc/nftables.d/`),
-`ROOT_PASSWORD` (login on the screen with a USB keyboard), `CUSTOMIZE` (a script that adds your application, see
-[image/README.md](../image/README.md#customization)).
+The defaults build a **clean touch-desktop image**: no personal Wi-Fi profile, no ssh authorized key and no root
+password are embedded. Set `WIFI_COUNTRY`, `TIMEZONE` and `LAN_V4` (your home network). Wi-Fi and ssh keys are
+optional preseeding for a private image: `WIFI_SSID` and `WIFI_PSK` must either both be empty or both be set, and
+`SSH_AUTHORIZED_KEYS_FILE` is an absolute path such as `/home/YOU/.ssh/id_ed25519.pub` when used (under `sudo`,
+`$HOME` is root's). Optional: `LAN_TCP_PORTS` (ports of your application; or let the application install its own
+rules in `/etc/nftables.d/`), `ROOT_PASSWORD` (login on the screen with a USB keyboard), `CUSTOMIZE` (a script that
+adds your application, see [image/README.md](../image/README.md#customization)). `DESKTOP=1` is already the default;
+set `DESKTOP=0` only for an explicit headless image.
 
 ```bash
 sudo ./image/build.sh image/config.env
@@ -176,9 +179,23 @@ before flashing. Then:
 ~/edl-venv/bin/edl reset
 ```
 
-Within half a minute the device joins your Wi-Fi (the screen shows the login prompt). Find its address in your router
-(hostname from `DEVICE_HOSTNAME`) and log in: `ssh root@<device-ip>`. Tip: give it a fixed address in the router
-(set `WIFI_MAC` in `config.env` if you want a stable MAC).
+Within half a minute the touch desktop starts. If you preseeded Wi-Fi, the device joins it; find its address in
+your router (hostname from `DEVICE_HOSTNAME`) and log in with the preseeded key: `ssh root@<device-ip>`. Tip: give it
+a fixed address in the router (set `WIFI_MAC` in `config.env` if you want a stable MAC).
+
+With the default clean image, use the direct USB setup instead:
+
+1. connect the device to the computer with a **USB-A to USB-C** cable (C-to-C usually does not enumerate because the
+   device has no CC resistors);
+2. on the device open **Settings → USB** and choose **Start USB setup server** (the control is greyed out until the
+   USB host is connected);
+3. the computer receives a point-to-point address automatically; open `http://172.16.42.1:8080`;
+4. scan/connect Wi-Fi, set the root password and install one or more ssh public keys. The first setup is open only
+   because no root password exists yet; setting that password is required before completion;
+5. choose **Complete initial setup**. Later uses of the same USB page require the root password. The server listens
+   only on `172.16.42.1` while started from Settings and exits when USB is disconnected.
+
+ssh always uses keys only; setting the root password does not enable ssh password login.
 
 ## 8. Check the hardware
 

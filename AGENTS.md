@@ -60,7 +60,7 @@ Flashing over EDL can make the device unbootable, and only the full backup bring
 ./desktop/build.sh                               # optional DESKTOP=1: cross-build the C desktop programs
 /sbin/modinfo image/parts/snd-soc-tas5782m.ko    # vermagic "7.1.3-msm8953 SMP preempt mod_unload aarch64"
                                                  # and parm volume_mode + standby_ms
-cp image/config.env.example image/config.env     # the person fills in Wi-Fi, ssh key; SYSTEM_SECTORS from edl printgpt
+cp image/config.env.example image/config.env     # clean by default; optional Wi-Fi/ssh preseeding; SYSTEM_SECTORS from edl printgpt
 sudo ./image/build.sh image/config.env           # ~10 min; ends with verify.sh: every line "ok", none "FAIL"
 ```
 

@@ -68,7 +68,21 @@ when they are in the parts, `vcnl4000`, the rebuilt `venus-core` and the rebuilt
 - **Network**: clean by default, or one Wi-Fi profile preseeded from `config.env`; firewall open only to
   `LAN_TCP_PORTS` (default 22) and mDNS from your LAN, plus what applications add in `/etc/nftables.d/`;
   `<hostname>.local` through avahi.
-- **Access**: `ssh root@<device>` with your key; optional root password for a login on the screen with a USB keyboard.
+- **USB recovery**: a CDC-NCM gadget is always configured as `usb0` (`172.16.42.1/24`). `systemd-networkd` gives the
+  connected host a point-to-point address without DNS or a default route, NetworkManager leaves the interface alone,
+  and the firewall opens ssh plus the temporary setup port only on `usb0`.
+- **Access**: `ssh root@<device>` with keys only. A clean image has no key until one is installed through the USB
+  setup server started from the settings application; a root password can be used on the local console, never for ssh.
+
+## USB setup server
+
+`thinksmart-usbsetup` is the small Python-standard-library HTTP server behind **Settings → USB**. It is deliberately
+not enabled at boot and binds only `172.16.42.1:8080` on the USB recovery link. The settings application starts and
+stops it manually and disables the control when no USB host is connected; the server also exits when USB disconnects.
+The page can scan/connect Wi-Fi, set the root password and replace `/root/.ssh/authorized_keys` with validated public
+keys. First-time setup is unauthenticated only when the server starts on a device that has neither a root password
+nor a completion marker. A root password is required to finish setup and is then required to sign in to the page.
+Passwords go to `chpasswd` or `nmcli` as direct subprocess input/arguments, never through a shell, and are not logged.
 
 ## Touch desktop
 
