@@ -119,8 +119,12 @@ def run_command(argv, timeout=15, input_text=None, hide=()):
             env=env,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return 127, "", str(exc)
+    except subprocess.TimeoutExpired:
+        return 124, "", "Operation timed out. Refresh the status before retrying."
+    except FileNotFoundError:
+        return 127, "", "Required program not installed."
+    except (OSError, UnicodeError, ValueError):
+        return 126, "", "Could not execute the requested operation."
     stdout = proc.stdout or ""
     stderr = proc.stderr or ""
     for secret in hide:
@@ -202,6 +206,11 @@ def connect_wifi(ssid, password):
     if password:
         argv.extend(["password", password])
     rc, output, error = run_command(argv, timeout=35, hide=(password,))
+    if rc == 124:
+        networks, _ = wifi_scan(force=True)
+        if any(net["active"] and net["ssid"] == ssid for net in networks):
+            return True, "Wi-Fi connected."
+        return False, "Connection timed out. Refresh Wi-Fi status before retrying."
     if rc == 0:
         wifi_scan(force=True)
         return True, "Wi-Fi connection requested successfully."
@@ -674,7 +683,7 @@ class Handler(BaseHTTPRequestHandler):
             networks, scan_error = wifi_scan(force=True)
             self.send_html(main_page(message="Wi-Fi scan updated.", error=scan_error, networks=networks))
         elif self.path == "/connect":
-            ok, text = connect_wifi(form.get("ssid", "").strip(), form.get("password", ""))
+            ok, text = connect_wifi(form.get("ssid", ""), form.get("password", ""))
             self.send_html(main_page(message=text if ok else "", error="" if ok else text))
         elif self.path == "/root-password":
             ok, text = set_root_password(form.get("password", ""), form.get("confirm", ""))
@@ -720,12 +729,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         initial_open_mode = False
         clear_sessions()
-        self.send_html(page_shell("ThinkSmart USB setup complete", """
+        try:
+            self.send_html(page_shell("ThinkSmart USB setup complete", """
 <h1>Initial setup complete</h1>
 <p class="ok">The root password and any submitted settings were saved. This USB setup server is stopping now.</p>
 <p>Future access from <strong>Settings → USB</strong> requires the root password. ssh password authentication remains disabled.</p>
 """))
-        stop_server_soon(self.server)
+        finally:
+            stop_server_soon(self.server)
 
 
 def usb_monitor(server):

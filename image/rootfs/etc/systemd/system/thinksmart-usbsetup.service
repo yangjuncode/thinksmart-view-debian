@@ -11,6 +11,5 @@ After=thinksmart-usbnet.service systemd-networkd.service
 [Service]
 Type=simple
 ExecStart=/usr/local/sbin/thinksmart-usbsetup
-Restart=on-failure
-RestartSec=2s
+Restart=no
 UMask=0077
