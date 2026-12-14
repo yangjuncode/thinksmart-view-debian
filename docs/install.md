@@ -137,6 +137,10 @@ It writes `image/parts/mesa-freedreno_<version>_arm64.deb`. You now have six fil
 (`boot.tar`, `modules-7.1.3-msm8953.tar`, `firmware.tar`, `ucm.tar`, `snd-soc-tas5782m.ko` and the Mesa package,
 plus the optional `vcnl4000.ko`, `venus-core.ko`, `q6asm.ko` and `q6asm-dai.ko`); you never need the bootstrap again.
 
+For the default touch desktop (`DESKTOP=1`), follow the [desktop cross-build instructions](desktop.md#building)
+and run `./desktop/build.sh` from the repository root. Check that `image/parts/` contains `thinksmart-launcher-watchdog`,
+`thinksmart-screen`, `thinksmart-settings` and `thinksmart-settings.zh_CN.mo`. Skip this step for `DESKTOP=0`.
+
 Optional, for applications that show web pages: the **web layer** (`WEB=1` in `config.env`) needs
 `libwpewebkit-2.0-1_*_arm64.deb` in `image/parts/`, built by `image/build-wpe.sh` on a fast arm64 machine with Docker
 (see the top of the script). For an AirPlay receiver (UxPlay, shipped by your application), `AIRPLAY=1` installs
@@ -159,7 +163,9 @@ optional preseeding for a private image: `WIFI_SSID` and `WIFI_PSK` must either 
 `$HOME` is root's). Optional: `LAN_TCP_PORTS` (ports of your application; or let the application install its own
 rules in `/etc/nftables.d/`), `ROOT_PASSWORD` (login on the screen with a USB keyboard), `CUSTOMIZE` (a script that
 adds your application, see [image/README.md](../image/README.md#customization)). `DESKTOP=1` is already the default;
-set `DESKTOP=0` only for an explicit headless image.
+set `DESKTOP=0` only for a headless image. Provide an SSH key, a local console password or a `CUSTOMIZE` script
+that handles initialization. Wi-Fi alone gives no login access. Set `ALLOW_UNMANAGED=1` only to accept a device
+without a management entry. This leaves SSH key-only and USB setup manual.
 
 ```bash
 sudo ./image/build.sh image/config.env
@@ -190,8 +196,9 @@ With the default clean image, use the direct USB setup instead:
 2. on the device open **Settings → USB** and choose **Start USB setup server** (the control is greyed out until the
    USB host is connected);
 3. the computer receives a point-to-point address automatically; open `http://172.16.42.1:8080`;
-4. scan/connect Wi-Fi, set the root password and install one or more ssh public keys. The first setup is open only
-   because no root password exists yet; setting that password is required before completion;
+4. scan/connect Wi-Fi, set the root password and install one or more ssh public keys. The server checks at startup whether
+   setup is incomplete and no root password exists. In that case it stays open until completion or shutdown,
+   even after setting the required password. Keep the USB host trusted throughout setup.
 5. choose **Complete initial setup**. The setup server stops; later uses of the same USB page require the root password.
    The server listens only on `172.16.42.1` while started from Settings and exits when USB is disconnected.
 

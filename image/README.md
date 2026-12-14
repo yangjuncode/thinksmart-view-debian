@@ -236,6 +236,12 @@ in_chroot systemctl enable my-app
 
 ## What `verify.sh` checks
 
+Run `sudo bash image/verify.sh --clean <image> [sectors]` to require a locked root account without a password
+hash, no authorized keys and no NetworkManager profiles. Without the flag the verifier uses the three preseed
+flags in `/etc/thinksmart-version`. The build supplies its expectations independently with
+`--expect ROOT WIFI KEYS` (each `yes` or `no`). All modes check for USB setup autostart and Python bytecode
+under `/usr/local`. Run `image/test-verify-policy.sh` to check the policy on temporary files without a device.
+
 Size and MBR; p1 features (lk2nd); `e2fsck -fn` of both partitions; UUIDs in `extlinux.conf` and `fstab`;
 `deviceinfo_no_framebuffer=true` once on the `append` line (also in `extlinux.conf.nocamera`); `/boot`
 with `nofail` and a 90 s device timeout; `dmsetup` and the device-mapper udev rules (`udevadm verify`); `systemd-gpt-auto-generator` disabled;
