@@ -995,8 +995,11 @@ static void scan_input_devices(struct state *state)
         device->grabbed = false;
         snprintf(device->path, sizeof(device->path), "%s", path);
         /* Grab only the device's dedicated small key input. A USB keyboard can expose the same multimedia
-           keys; grabbing that whole evdev device would make the keyboard unusable. */
-        if ((volume_up || volume_down) && !keyboard_like(keybits) && ioctl(fd, EVIOCGRAB, 1) == 0)
+           keys; grabbing that whole evdev device would make the keyboard unusable. The gpio-keys device on
+           this hardware also reports camera/microphone switches through EV_SW, so leave those events visible
+           to the compositor and applications instead of grabbing the whole device. */
+        if ((volume_up || volume_down) && !keyboard_like(keybits) && !test_bit(EV_SW, evbits) &&
+            ioctl(fd, EVIOCGRAB, 1) == 0)
             device->grabbed = true;
     }
     closedir(dir);
