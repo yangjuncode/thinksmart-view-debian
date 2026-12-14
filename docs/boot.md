@@ -88,7 +88,7 @@ Then one line in the journal, identifier `thinksmart-boot` (the times here are a
 show the format):
 
 ```
-$ journalctl -t thinksmart-boot          # every boot; the journal is on disk (50 MB), so earlier boots are there
+$ journalctl -t thinksmart-boot          # current boot only; the RAM journal does not survive reboots
 boot 13.840s (kernel 6.004s + userspace 7.836s); CPU benchmark 19/22/32 ms (fastest/median/slowest of 7, cpu time); cpu0 1689600 kHz (hw 1689600), online 0-7, max 41 C; unused clocks off 0.871730s, cpufreq 0.965845s: clocks before cpufreq
 ```
 
@@ -114,8 +114,9 @@ Debian 13 trixie arm64, `minbase` + `--no-install-recommends`: systemd, udev, Ne
 OpenSSH, nftables, avahi, ALSA utils + UCM, Python 3.13, DejaVu fonts, dmsetup. No desktop, no PipeWire. GPU: reduced Mesa (freedreno, EGL, GBM,
 OpenGL ES, no LLVM), the package `mesa-freedreno` in `/usr/lib/aarch64-linux-gnu`, behind Debian's libglvnd
 (`libegl1`, `libgles2`). Optional web layer (`WEB=1`): WPE WebKit 2.54 with bubblewrap. Optional AirPlay runtime
-(`AIRPLAY=1`): GStreamer base/good/libav plugins and two of the bad ones, libplist, avahi's dns_sd library. Journal on
-disk (50 MB, kept across reboots). About 470 MB used on root without the optional layers, ~1.7 GB of RAM free.
+(`AIRPLAY=1`): GStreamer base/good/libav plugins and two of the bad ones, libplist, avahi's dns_sd library. Journal
+in RAM (volatile, at most 256 MB or three days); `/var/tmp` and `/var/log` are tmpfs with 256 MB upper bounds. About
+470 MB used on root without the optional layers, ~1.7 GB of RAM free.
 
 - **Users**: root only (ssh with keys only; optional password for the login on the screen). Applications create
   their own users.

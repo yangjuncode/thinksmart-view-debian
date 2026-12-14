@@ -439,7 +439,13 @@ WP=$V/etc/NetworkManager/system-connections/wifi.nmconnection
 grep -q '^ssid=.' "$WP" && grep -q '^psk=.' "$WP" && grep -q '^autoconnect-retries=0$' "$WP" \
     && ok "Wi-Fi profile: SSID and PSK present, infinite retries$(grep -q '^cloned-mac-address=' "$WP" && echo ', fixed MAC')" || no "Wi-Fi profile"
 grep -q '^wifi.scan-rand-mac-address=no' "$V/etc/NetworkManager/conf.d/thinksmart.conf" && ok "scans without random MAC" || no "NM conf"
-grep -q '^Storage=persistent' "$V/etc/systemd/journald.conf.d/thinksmart.conf" && ok "journal on disk" || no "journald"
+grep -q '^Storage=volatile' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \
+    && grep -q '^RuntimeMaxUse=256M' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \
+    && grep -q '^MaxRetentionSec=3day' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \
+    && ok "journal in RAM: volatile, at most 256M or 3 days" || no "journald"
+grep -q '^tmpfs[[:space:]]*/var/tmp[[:space:]]*tmpfs[[:space:]].*mode=1777,size=256M' "$V/etc/fstab" \
+    && grep -q '^tmpfs[[:space:]]*/var/log[[:space:]]*tmpfs[[:space:]].*mode=0755,size=256M' "$V/etc/fstab" \
+    && ok "/var/tmp and /var/log are tmpfs (256M upper bounds)" || no "tmpfs /var/tmp or /var/log"
 grep -q '^vm.swappiness=100$' "$V/etc/sysctl.d/99-zram.conf" && grep -q '^vm.page-cluster=0$' "$V/etc/sysctl.d/99-zram.conf" \
     && ok "zram sysctl: swappiness 100, page-cluster 0" || no "99-zram.conf"
 grep -q '^options msm enable_eviction=N$' "$V/etc/modprobe.d/msm-eviction.conf" \
@@ -479,8 +485,9 @@ G=$V/tmp/gen; mkdir -p "$G"
 inside SYSTEMD_PROC_CMDLINE= SYSTEMD_IN_INITRD=0 /usr/lib/systemd/system-generators/systemd-fstab-generator /tmp/gen /tmp/gen /tmp/gen >/dev/null 2>&1
 [ -e "$G/local-fs.target.wants/boot.mount" ] && [ ! -e "$G/local-fs.target.requires/boot.mount" ] \
     && ok "fstab generator: boot.mount only wanted by local-fs.target (nofail)" || no "fstab generator: boot.mount"
-[ "$(ls "$G/local-fs.target.requires" 2>/dev/null | tr '\n' ' ')" = "-.mount " ] \
-    && ok "fstab generator: local-fs.target requires only -.mount" || no "fstab generator: local-fs.target.requires = $(ls "$G/local-fs.target.requires" 2>/dev/null | tr '\n' ' ')"
+[ "$(ls "$G/local-fs.target.requires" 2>/dev/null | tr '\n' ' ')" = "-.mount var-log.mount var-tmp.mount " ] \
+    && ok "fstab generator: local-fs.target requires only root and the tmpfs mounts" \
+    || no "fstab generator: local-fs.target.requires = $(ls "$G/local-fs.target.requires" 2>/dev/null | tr '\n' ' ')"
 grep -qs '^JobRunningTimeoutSec=90$' "$G"/*.device.d/50-device-timeout.conf && ok "fstab generator: 90 s wait for the /boot device" || no "fstab generator: device-timeout"
 inside /usr/bin/python3 -c "import venv, ssl, sqlite3" 2>/dev/null && ok "python3 with venv (for applications)" || no "python3"
 inside /usr/bin/aplay -L > "$V/tmp/pcm.txt" 2>&1; grep -q '^speaker$' "$V/tmp/pcm.txt" && grep -q '^default$' "$V/tmp/pcm.txt" \

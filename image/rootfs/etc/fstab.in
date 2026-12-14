@@ -7,3 +7,7 @@
 # boot (85 s) the device appeared after 15 s and /boot was left unmounted.
 UUID=@ROOT_UUID@	/	ext4	defaults,noatime	0	0
 UUID=@BOOT_UUID@	/boot	ext2	defaults,noatime,nofail,x-systemd.device-timeout=90	0	2
+# Temporary files and logs in RAM (tmpfs pages can still be swapped to zram): less eMMC wear, no log growth on
+# the small root file system. The sizes are upper bounds, not memory reserved at boot.
+tmpfs	/var/tmp	tmpfs	defaults,noatime,nosuid,nodev,mode=1777,size=256M	0	0
+tmpfs	/var/log	tmpfs	defaults,noatime,nosuid,nodev,mode=0755,size=256M	0	0

@@ -25,7 +25,7 @@
 ## Wi-Fi
 
 - **ath10k key install timeouts**: rickx reports drops on every group key renewal without his ath10k patch. On our
-  device it did not happen: about 11 hours of persistent journal show no drop on a key renewal. The one drop seen was
+  device it did not happen: about 11 hours of journal (then still persistent) showed no drop on a key renewal. The one drop seen was
   a roam between two access points: `failed to install key ... -110` while leaving the old one, then a reconnect within
   about 3 s. The patch (report success when the key install times out) would not prevent that and could leave the
   link silently broken if it fired on a new association, so it is **not used**. If drops on key renewal ever show up
@@ -73,7 +73,7 @@
   device edit `/etc/fstab` as in [image/README.md](../image/README.md#upgrading-without-reflashing)).
   **If it happens again**, the boot report has recorded it: `journalctl -t thinksmart-boot -p warning` lists the
   `SLOW` boots, each followed by the samples taken while it was slow, the CPU clock state and the order of the two
-  kernel messages ([boot.md](boot.md#boot-report)). Keep that journal (it is on disk).
+  kernel messages ([boot.md](boot.md#boot-report)). Copy that journal somewhere else before rebooting: it is in RAM.
 - lk2nd supports a **single entry** in `extlinux.conf`.
 - **Volume Up at power-on is not a rescue path**: with a rescue boot image written to the `recovery` partition,
   holding Volume Up at power-on did not boot it (tried once on one device, 2026-11-11: black screen, no Linux; cause
