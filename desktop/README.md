@@ -21,3 +21,6 @@ apt-get install --no-install-recommends \
 `thinksmart-launcher-watchdog` subscribes to labwc's wlr-foreign-toplevel events instead of polling `/proc`.
 When the last ordinary toplevel closes it starts the rofi launcher again; `--close-all` asks every current
 toplevel to close and is used by the programmable keys' Home action.
+
+`thinksmart-screen` is the display-only screen/proximity/brightness/volume-key daemon. Its Wayland protocol XML files
+are in `protocols/`; generated protocol code is a build artifact and is not committed.

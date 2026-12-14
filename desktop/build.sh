@@ -30,6 +30,8 @@ generate() {
     "$SCANNER" private-code "$xml" "$W/$base.c"
 }
 generate "$REPO/desktop/protocols/wlr-foreign-toplevel-management-unstable-v1.xml"
+generate "$REPO/desktop/protocols/wlr-output-power-management-unstable-v1.xml"
+generate "$REPO/desktop/protocols/ext-idle-notify-v1.xml"
 
 compile() {
     local output=$1; shift
@@ -43,4 +45,10 @@ compile thinksmart-launcher-watchdog \
     "$REPO/desktop/src/thinksmart-launcher-watchdog.c" \
     "$W/wlr-foreign-toplevel-management-unstable-v1.c"
 
+compile thinksmart-screen \
+    "$REPO/desktop/src/thinksmart-screen.c" \
+    "$W/wlr-output-power-management-unstable-v1.c" \
+    "$W/ext-idle-notify-v1.c"
+
 echo "built: $OUT/thinksmart-launcher-watchdog"
+echo "built: $OUT/thinksmart-screen"
