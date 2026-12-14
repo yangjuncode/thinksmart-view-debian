@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Manually started from thinksmart-settings. It is deliberately not enabled at boot: port 8080 exists only while
+# someone at the device asks for USB setup and a USB host is connected.
+[Unit]
+Description=USB setup HTTP server
+Documentation=man:systemd.service(5)
+Requires=thinksmart-usbnet.service
+After=thinksmart-usbnet.service systemd-networkd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/thinksmart-usbsetup
+Restart=on-failure
+RestartSec=2s
+UMask=0077

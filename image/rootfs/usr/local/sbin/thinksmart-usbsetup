@@ -1,0 +1,749 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Small USB-only HTTP setup server. It is started manually from the settings application, binds only the recovery
+# address on usb0, and exits when the USB host disconnects.
+
+import base64
+import ctypes
+import html
+import hmac
+import os
+import re
+import secrets
+import signal
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+BIND_ADDRESS = "172.16.42.1"
+PORT = 8080
+USB_INTERFACE = "usb0"
+DONE_MARKER = "/var/lib/thinksmart/usb-setup-done"
+AUTHORIZED_KEYS = "/root/.ssh/authorized_keys"
+NMCLI = "/usr/bin/nmcli"
+CHPASSWD = "/usr/sbin/chpasswd"
+MAX_BODY = 96 * 1024
+MAX_KEY_TEXT = 64 * 1024
+MAX_KEYS = 32
+SESSION_MAX_AGE = 60 * 60
+
+csrf_token = secrets.token_urlsafe(32)
+sessions = {}
+sessions_lock = threading.Lock()
+crypt_lock = threading.Lock()
+scan_cache = []
+scan_cache_time = 0.0
+scan_cache_lock = threading.Lock()
+initial_open_mode = False
+stop_event = threading.Event()
+
+try:
+    libcrypt = ctypes.CDLL("libcrypt.so.1")
+    libcrypt.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    libcrypt.crypt.restype = ctypes.c_char_p
+except (AttributeError, OSError):
+    libcrypt = None
+
+
+def esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def usb_connected():
+    try:
+        with open(f"/sys/class/net/{USB_INTERFACE}/carrier", "r", encoding="ascii") as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+def root_shadow_hash():
+    try:
+        with open("/etc/shadow", "r", encoding="ascii") as f:
+            for line in f:
+                parts = line.split(":")
+                if parts[0] == "root" and len(parts) > 1:
+                    return parts[1]
+    except OSError:
+        pass
+    return ""
+
+
+def root_password_is_set():
+    value = root_shadow_hash()
+    return value.startswith("$") and len(value) > 20
+
+
+def setup_done():
+    return os.path.exists(DONE_MARKER)
+
+
+def verify_root_password(password):
+    stored = root_shadow_hash()
+    if not stored or stored.startswith(("!", "*")) or libcrypt is None:
+        return False
+    try:
+        plain = password.encode("utf-8")
+        salt = stored.encode("ascii")
+        with crypt_lock:
+            result = libcrypt.crypt(plain, salt)
+        if result is None:
+            return False
+        return hmac.compare_digest(result.decode("ascii", "strict"), stored)
+    except (UnicodeError, ValueError):
+        return False
+
+
+def run_command(argv, timeout=15, input_text=None, hide=()):
+    env = {
+        "LC_ALL": "C",
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    }
+    try:
+        proc = subprocess.run(
+            argv,
+            input=input_text,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 127, "", str(exc)
+    stdout = proc.stdout or ""
+    stderr = proc.stderr or ""
+    for secret in hide:
+        if secret:
+            stdout = stdout.replace(secret, "[hidden]")
+            stderr = stderr.replace(secret, "[hidden]")
+    return proc.returncode, stdout, stderr
+
+
+def split_nmcli_line(line):
+    fields = []
+    part = []
+    escaped = False
+    for char in line:
+        if escaped:
+            part.append(char)
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == ":":
+            fields.append("".join(part))
+            part = []
+        else:
+            part.append(char)
+    fields.append("".join(part))
+    return fields
+
+
+def wifi_scan(force=False):
+    global scan_cache, scan_cache_time
+    with scan_cache_lock:
+        if not force and scan_cache and time.monotonic() - scan_cache_time < 20:
+            return scan_cache, ""
+    if force:
+        run_command([NMCLI, "device", "wifi", "rescan"], timeout=10)
+        time.sleep(1.0)
+    rc, output, error = run_command(
+        [NMCLI, "-t", "-f", "ACTIVE,SSID,SIGNAL,SECURITY", "device", "wifi", "list"], timeout=10
+    )
+    if rc != 0:
+        return [], error or output or "Wi-Fi scan failed"
+    networks = []
+    seen = set()
+    for line in output.splitlines():
+        fields = split_nmcli_line(line)
+        if len(fields) < 4:
+            continue
+        active, ssid, signal_text, security = fields[:4]
+        if not ssid or ssid in seen:
+            continue
+        seen.add(ssid)
+        try:
+            signal_value = int(signal_text or "0")
+        except ValueError:
+            signal_value = 0
+        networks.append({
+            "active": active == "yes",
+            "ssid": ssid,
+            "signal": signal_value,
+            "security": security or "open",
+        })
+    networks.sort(key=lambda item: (not item["active"], -item["signal"], item["ssid"].lower()))
+    with scan_cache_lock:
+        scan_cache = networks
+        scan_cache_time = time.monotonic()
+    return networks, ""
+
+
+def valid_ssid(ssid):
+    return bool(ssid) and "\x00" not in ssid and "\r" not in ssid and "\n" not in ssid and len(ssid.encode("utf-8")) <= 32
+
+
+def connect_wifi(ssid, password):
+    if not valid_ssid(ssid):
+        return False, "Invalid network name."
+    if password and not 8 <= len(password) <= 63:
+        return False, "WPA/WPA2 passphrases must be 8 to 63 characters long; leave it empty for an open network."
+    argv = [NMCLI, "device", "wifi", "connect", ssid]
+    if password:
+        argv.extend(["password", password])
+    rc, output, error = run_command(argv, timeout=35, hide=(password,))
+    if rc == 0:
+        wifi_scan(force=True)
+        return True, "Wi-Fi connection requested successfully."
+    return False, (error or output or "Wi-Fi connection failed.").strip()
+
+
+def valid_root_password(password):
+    encoded = password.encode("utf-8")
+    return (
+        8 <= len(encoded) <= 128
+        and "\x00" not in password
+        and "\r" not in password
+        and "\n" not in password
+        and password.strip() != ""
+    )
+
+
+def set_root_password(password, confirm):
+    if password != confirm:
+        return False, "The two root passwords do not match."
+    if not valid_root_password(password):
+        return False, "Use a root password of 8 to 128 characters without newline characters."
+    rc, output, error = run_command([CHPASSWD], timeout=10, input_text=f"root:{password}\n", hide=(password,))
+    if rc == 0:
+        return True, "Root password updated. ssh password authentication remains disabled."
+    return False, (error or output or "Could not update the root password.").strip()
+
+
+KEY_TYPES = {
+    "ssh-ed25519",
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+}
+
+
+def valid_key_line(line):
+    parts = line.strip().split(None, 2)
+    if len(parts) < 2 or parts[0] not in KEY_TYPES:
+        return False
+    encoded = parts[1]
+    if len(encoded) > 8192 or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", encoded):
+        return False
+    padded = encoded + "=" * ((4 - len(encoded) % 4) % 4)
+    try:
+        blob = base64.b64decode(padded, validate=True)
+    except (ValueError, TypeError):
+        return False
+    return len(blob) > 16
+
+
+def parse_authorized_keys(text):
+    if len(text.encode("utf-8")) > MAX_KEY_TEXT:
+        return [], "The key text is too large."
+    valid = []
+    invalid = 0
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if valid_key_line(line):
+            valid.append(line)
+        else:
+            invalid += 1
+    if len(valid) > MAX_KEYS:
+        return [], f"At most {MAX_KEYS} keys can be installed at once."
+    if not valid:
+        return [], "No valid OpenSSH public key was found."
+    if invalid:
+        return [], f"{invalid} line(s) are not valid OpenSSH public keys."
+    return valid, ""
+
+
+def install_authorized_keys(text):
+    keys, error = parse_authorized_keys(text)
+    if error:
+        return False, error
+    directory = os.path.dirname(AUTHORIZED_KEYS)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    os.chmod(directory, 0o700)
+    fd, temporary = tempfile.mkstemp(prefix="authorized_keys.", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write("\n".join(keys) + "\n")
+        os.replace(temporary, AUTHORIZED_KEYS)
+        os.chmod(AUTHORIZED_KEYS, 0o600)
+    except OSError as exc:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        return False, str(exc)
+    return True, f"Installed {len(keys)} ssh public key(s) for root."
+
+
+def authorized_key_count():
+    try:
+        with open(AUTHORIZED_KEYS, "r", encoding="utf-8") as f:
+            return sum(1 for line in f if valid_key_line(line.strip()))
+    except OSError:
+        return 0
+
+
+def wifi_state():
+    rc, output, _error = run_command(
+        [NMCLI, "-t", "-f", "GENERAL.STATE,GENERAL.CONNECTION", "device", "show", "wlan0"], timeout=5
+    )
+    if rc != 0 or not output.strip():
+        return "not connected"
+    state = ""
+    connection = ""
+    for line in output.splitlines():
+        if line.startswith("GENERAL.STATE:"):
+            state = line.split(":", 1)[1]
+        elif line.startswith("GENERAL.CONNECTION:"):
+            connection = line.split(":", 1)[1]
+    if state.startswith("100"):
+        return connection or "connected"
+    return "not connected"
+
+
+def mark_setup_done():
+    os.makedirs(os.path.dirname(DONE_MARKER), mode=0o755, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix="usb-setup-done.", dir=os.path.dirname(DONE_MARKER))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write("USB initial setup completed\n")
+        os.replace(temporary, DONE_MARKER)
+        os.chmod(DONE_MARKER, 0o600)
+    except OSError:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def make_session():
+    token = secrets.token_urlsafe(32)
+    with sessions_lock:
+        sessions[token] = time.time() + SESSION_MAX_AGE
+    return token
+
+
+def valid_session(token):
+    if not token:
+        return False
+    now = time.time()
+    with sessions_lock:
+        expiry = sessions.get(token, 0)
+        if expiry < now:
+            sessions.pop(token, None)
+            return False
+        sessions[token] = now + SESSION_MAX_AGE
+    return True
+
+
+def clear_sessions():
+    with sessions_lock:
+        sessions.clear()
+
+
+def csrf_input():
+    return f'<input type="hidden" name="csrf" value="{esc(csrf_token)}">'
+
+
+def page_shell(title, body):
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(title)}</title>
+<style>
+:root {{ color-scheme: light dark; }}
+body {{ font-family: system-ui, sans-serif; margin: 0; line-height: 1.45; }}
+main {{ max-width: 980px; margin: 0 auto; padding: 1.2rem; }}
+section {{ border: 1px solid #8885; border-radius: 12px; padding: 1rem; margin: 1rem 0; }}
+input, textarea, button {{ font: inherit; }}
+input[type=text], input[type=password], textarea {{ box-sizing: border-box; width: 100%; padding: .55rem; margin: .25rem 0 .7rem; }}
+textarea {{ min-height: 8rem; font-family: ui-monospace, monospace; }}
+button {{ padding: .55rem .9rem; border-radius: 7px; }}
+table {{ width: 100%; border-collapse: collapse; }}
+th, td {{ text-align: left; padding: .45rem; border-bottom: 1px solid #8883; vertical-align: top; }}
+.notice {{ border-left: 5px solid #2780c9; padding: .7rem; background: #2780c91c; }}
+.error {{ border-left: 5px solid #c92727; padding: .7rem; background: #c927271c; }}
+.ok {{ border-left: 5px solid #2c8b46; padding: .7rem; background: #2c8b461c; }}
+.muted {{ opacity: .75; }}
+.inline {{ display: inline; }}
+.connect-password {{ min-width: 12rem; }}
+@media (max-width: 700px) {{ table, thead, tbody, tr, th, td {{ display: block; }} th {{ display: none; }} td {{ border: 0; padding: .2rem 0; }} tr {{ border-bottom: 1px solid #8883; padding: .5rem 0; }} }}
+</style>
+</head>
+<body><main>{body}</main>
+<script>
+for (const input of document.querySelectorAll('input[type=file][data-fill]')) {{
+  input.addEventListener('change', async () => {{
+    if (input.files && input.files[0]) {{
+      document.getElementById(input.dataset.fill).value = await input.files[0].text();
+    }}
+  }});
+}}
+</script>
+</body></html>"""
+
+
+def login_page(error=""):
+    message = f'<p class="error">{esc(error)}</p>' if error else ""
+    return page_shell("ThinkSmart USB setup login", f"""
+<h1>ThinkSmart USB setup</h1>
+<p class="notice">This HTTP server is available only on the direct USB recovery link.</p>
+{message}
+<section>
+<h2>Sign in</h2>
+<form method="post" action="/login">
+{csrf_input()}
+<label for="password">root password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required>
+<button type="submit">Sign in</button>
+</form>
+</section>""")
+
+
+def render_network_rows(networks):
+    if not networks:
+        return '<p class="muted">No scan results yet. Choose “Scan Wi-Fi”.</p>'
+    rows = []
+    for net in networks:
+        ssid = esc(net["ssid"])
+        active = ' <strong>connected</strong>' if net["active"] else ""
+        rows.append(f"""<tr>
+<td>{ssid}{active}</td>
+<td>{net['signal']}%</td>
+<td>{esc(net['security'])}</td>
+<td><form class="inline" method="post" action="/connect">
+{csrf_input()}
+<input type="hidden" name="ssid" value="{ssid}">
+<input class="connect-password" type="password" name="password" autocomplete="off" placeholder="password if needed">
+<button type="submit">Connect</button>
+</form></td>
+</tr>""")
+    return """<table><thead><tr><th>Network</th><th>Signal</th><th>Security</th><th>Connect</th></tr></thead>
+<tbody>""" + "".join(rows) + "</tbody></table>"
+
+
+def main_page(message="", error="", networks=None):
+    notice = ""
+    if error:
+        notice = f'<p class="error">{esc(error)}</p>'
+    elif message:
+        notice = f'<p class="ok">{esc(message)}</p>'
+    initial = ""
+    if initial_open_mode and not setup_done():
+        initial = ('<p class="notice"><strong>Initial setup:</strong> no password is required yet. '
+                   'Set a root password below before completing setup.</p>')
+    password_state = "set" if root_password_is_set() else "not set"
+    key_count = authorized_key_count()
+    key_state = f"{key_count} installed" if key_count else "none installed"
+    done_state = "complete" if setup_done() else "not complete"
+    logout = ""
+    if not initial_open_mode:
+        logout = f"""<form class="inline" method="post" action="/logout">{csrf_input()}
+<button type="submit">Sign out</button></form>"""
+    if networks is None:
+        networks, _scan_error = wifi_scan(force=False)
+    network_rows = render_network_rows(networks)
+    return page_shell("ThinkSmart USB setup", f"""
+<h1>ThinkSmart USB setup</h1>
+<p class="muted">USB address: http://{BIND_ADDRESS}:{PORT} · Wi-Fi: {esc(wifi_state())} · root password: {password_state} · ssh keys: {key_state} · initial setup: {done_state}</p>
+{logout}
+{initial}
+{notice}
+<section>
+<h2>Wi-Fi</h2>
+<form class="inline" method="post" action="/scan">{csrf_input()}<button type="submit">Scan Wi-Fi</button></form>
+{network_rows}
+<h3>Other network</h3>
+<form method="post" action="/connect">
+{csrf_input()}
+<label for="manual-ssid">Network name</label>
+<input id="manual-ssid" name="ssid" type="text" autocomplete="off" required>
+<label for="manual-password">Password (empty for an open network)</label>
+<input id="manual-password" name="password" type="password" autocomplete="off">
+<button type="submit">Connect</button>
+</form>
+</section>
+<section>
+<h2>root password</h2>
+<p>Required to finish initial setup. This password is for the console and this USB setup page; ssh password login remains disabled.</p>
+<form method="post" action="/root-password">
+{csrf_input()}
+<label for="new-password">New root password</label>
+<input id="new-password" name="password" type="password" autocomplete="new-password" required>
+<label for="confirm-password">Repeat root password</label>
+<input id="confirm-password" name="confirm" type="password" autocomplete="new-password" required>
+<button type="submit">Set root password</button>
+</form>
+</section>
+<section>
+<h2>ssh public keys</h2>
+<p>Paste one or more OpenSSH public keys, or choose a key file to copy its contents into the text area.</p>
+<form method="post" action="/ssh-keys">
+{csrf_input()}
+<input type="file" data-fill="keys" accept=".pub,text/plain">
+<label for="keys">authorized_keys contents</label>
+<textarea id="keys" name="keys" spellcheck="false" required></textarea>
+<button type="submit">Replace root authorized_keys</button>
+</form>
+</section>
+<section>
+<h2>Finish</h2>
+<p>Completion records that first-time setup is done. Afterwards this page requires the root password.</p>
+<form method="post" action="/complete">
+{csrf_input()}
+<button type="submit">Complete initial setup</button>
+</form>
+</section>""")
+
+
+class SetupHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def server_bind(self):
+        # HTTPServer's default server_bind reverse-resolves the numeric address. That can stall for many seconds in
+        # the small USB-only network, so keep the numeric name instead.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = BIND_ADDRESS
+        self.server_port = PORT
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ThinkSmartUSBSetup/1.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, _format, *_args):
+        # Never echo request data into the journal. The interesting lifecycle events are logged by systemd.
+        return
+
+    def send_html(self, body, status=200, extra_headers=()):
+        encoded = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; base-uri 'none'",
+        )
+        for name, value in extra_headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def redirect(self, location):
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def cookie_session(self):
+        cookie = self.headers.get("Cookie", "")
+        for part in cookie.split(";"):
+            name, separator, value = part.strip().partition("=")
+            if separator and name == "thinksmart_session":
+                return value
+        return ""
+
+    def authenticated(self):
+        if initial_open_mode and not setup_done():
+            return True
+        return valid_session(self.cookie_session())
+
+    def read_form(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return None, "Invalid request length."
+        if length <= 0 or length > MAX_BODY:
+            return None, "Invalid or too large request body."
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/x-www-form-urlencoded":
+            return None, "Unsupported form encoding."
+        raw = self.rfile.read(length)
+        try:
+            decoded = raw.decode("utf-8", "strict")
+        except UnicodeDecodeError:
+            return None, "Form data must be UTF-8."
+        parsed = urllib.parse.parse_qs(decoded, keep_blank_values=True, max_num_fields=100)
+        return {key: values[-1] if values else "" for key, values in parsed.items()}, ""
+
+    def valid_csrf(self, form):
+        return hmac.compare_digest(form.get("csrf", ""), csrf_token)
+
+    def do_GET(self):
+        if self.path == "/":
+            if not self.authenticated():
+                self.send_html(login_page())
+            else:
+                self.send_html(main_page())
+        elif self.path == "/health":
+            body = b"ok\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_error(404, "Not found")
+
+    def do_POST(self):
+        if self.path not in {"/login", "/logout", "/scan", "/connect", "/root-password", "/ssh-keys", "/complete"}:
+            self.send_error(404, "Not found")
+            return
+        form, error = self.read_form()
+        if error:
+            self.send_html(login_page(error) if self.path == "/login" else main_page(error=error), status=400)
+            return
+        if not self.valid_csrf(form):
+            self.send_html(login_page("Invalid form token.") if self.path == "/login" else main_page(error="Invalid form token."), status=403)
+            return
+
+        if self.path == "/login":
+            self.handle_login(form)
+            return
+        if not self.authenticated():
+            self.send_html(login_page("Sign in first."), status=403)
+            return
+        if self.path == "/logout":
+            token = self.cookie_session()
+            with sessions_lock:
+                sessions.pop(token, None)
+            self.send_html(login_page("Signed out."), extra_headers=(("Set-Cookie", "thinksmart_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"),))
+            return
+        if self.path == "/scan":
+            networks, scan_error = wifi_scan(force=True)
+            self.send_html(main_page(message="Wi-Fi scan updated.", error=scan_error, networks=networks))
+        elif self.path == "/connect":
+            ok, text = connect_wifi(form.get("ssid", "").strip(), form.get("password", ""))
+            self.send_html(main_page(message=text if ok else "", error="" if ok else text))
+        elif self.path == "/root-password":
+            ok, text = set_root_password(form.get("password", ""), form.get("confirm", ""))
+            self.send_html(main_page(message=text if ok else "", error="" if ok else text))
+        elif self.path == "/ssh-keys":
+            ok, text = install_authorized_keys(form.get("keys", ""))
+            self.send_html(main_page(message=text if ok else "", error="" if ok else text))
+        elif self.path == "/complete":
+            self.handle_complete()
+
+    def handle_login(self, form):
+        if initial_open_mode and not setup_done():
+            self.redirect("/")
+            return
+        time.sleep(0.5)
+        if verify_root_password(form.get("password", "")):
+            token = make_session()
+            self.redirect_with_session(token)
+        else:
+            self.send_html(login_page("Invalid root password."), status=403)
+
+    def redirect_with_session(self, token):
+        encoded = b""
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.send_header("Set-Cookie", f"thinksmart_session={token}; Path=/; HttpOnly; SameSite=Strict")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def handle_complete(self):
+        global initial_open_mode
+        if not root_password_is_set():
+            self.send_html(main_page(error="Set a root password before completing initial setup."), status=400)
+            return
+        try:
+            mark_setup_done()
+        except OSError as exc:
+            self.send_html(main_page(error=f"Could not record completion: {exc}"), status=500)
+            return
+        initial_open_mode = False
+        clear_sessions()
+        self.send_html(main_page(message="Initial setup is complete. Future access to this page requires the root password."))
+
+
+def usb_monitor(server):
+    while not stop_event.wait(1.0):
+        if not usb_connected():
+            threading.Thread(target=server.shutdown, daemon=True).start()
+            return
+
+
+def self_test():
+    assert split_nmcli_line(r"yes:My\:Network:80:WPA2") == ["yes", "My:Network", "80", "WPA2"]
+    keys, error = parse_authorized_keys(
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA test\n"
+    )
+    assert error == "" and len(keys) == 1
+    assert not valid_key_line("not-a-key AAAA")
+    assert valid_root_password("correct horse")
+    assert not valid_root_password("short")
+    print("self-test ok")
+
+
+def main():
+    global initial_open_mode
+    if len(sys.argv) > 1:
+        if sys.argv[1] == "--self-test":
+            self_test()
+            return 0
+        print("usage: thinksmart-usbsetup [--self-test]", file=sys.stderr)
+        return 2
+
+    initial_open_mode = not setup_done() and not root_password_is_set()
+    if not usb_connected():
+        print(f"thinksmart-usbsetup: no USB host connected on {USB_INTERFACE}", file=sys.stderr)
+        return 2
+
+    server = SetupHTTPServer((BIND_ADDRESS, PORT), Handler)
+    monitor = threading.Thread(target=usb_monitor, args=(server,), daemon=True)
+    monitor.start()
+
+    def terminate(_signum, _frame):
+        stop_event.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGINT, terminate)
+    print(f"thinksmart-usbsetup: listening on http://{BIND_ADDRESS}:{PORT} ({'initial setup open' if initial_open_mode else 'root password required'})", file=sys.stderr)
+    try:
+        server.serve_forever(poll_interval=0.5)
+    finally:
+        stop_event.set()
+        server.server_close()
+    print("thinksmart-usbsetup: stopped", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

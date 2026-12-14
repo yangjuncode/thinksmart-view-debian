@@ -438,6 +438,16 @@ grep -q '^unmanaged-devices=interface-name:usb0$' "$V/etc/NetworkManager/conf.d/
     && ok "NetworkManager leaves usb0 to networkd" || no "NetworkManager usb0 unmanaged rule"
 grep -q '^iifname "usb0" tcp dport { 22, 8080 } accept' "$V/etc/nftables.d/thinksmart-usbnet.nft" \
     && ok "firewall: ssh and provisioning only on usb0" || no "usb0 firewall rule"
+check "thinksmart-usbsetup script" test -x "$V/usr/local/sbin/thinksmart-usbsetup"
+python3 - "$V/usr/local/sbin/thinksmart-usbsetup" >/dev/null 2>&1 <<'PYSYNTAX'
+import sys
+compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")
+PYSYNTAX
+[ $? = 0 ] && ok "thinksmart-usbsetup Python syntax" || no "thinksmart-usbsetup Python syntax"
+grep -q '^ExecStart=/usr/local/sbin/thinksmart-usbsetup$' "$V/etc/systemd/system/thinksmart-usbsetup.service" \
+    && grep -q '^Requires=thinksmart-usbnet.service$' "$V/etc/systemd/system/thinksmart-usbsetup.service" \
+    && [ ! -e "$V/etc/systemd/system/multi-user.target.wants/thinksmart-usbsetup.service" ] \
+    && ok "thinksmart-usbsetup.service: manual USB-only server, not enabled at boot" || no "thinksmart-usbsetup.service"
 
 echo "-- touch desktop"
 if grep -q '^desktop: labwc/rofi/waybar' "$V/etc/thinksmart-version"; then
@@ -626,6 +636,9 @@ else
     no "EGL: Mesa vendor not loaded"; echo "$out" | head -3 | sed 's/^/        /'
 fi
 echo "$out" | grep -q '^gbm ok$' && ok "GLESv2, GBM and its backend dri_gbm.so load" || no "GBM or GLESv2 do not load"
+out=$(inside /usr/local/sbin/thinksmart-usbsetup --self-test 2>&1)
+echo "$out" | grep -q '^self-test ok$' && ok "thinksmart-usbsetup --self-test runs through qemu" \
+    || { no "thinksmart-usbsetup --self-test"; echo "$out" | head -3 | sed 's/^/        /'; }
 if [ "$DESKTOP" = 1 ]; then
     out=$(inside /usr/local/sbin/thinksmart-screen --list 2>&1)
     echo "$out" | grep -q '^volume_both_action=home$' && echo "$out" | grep -q '^blank_mode=dpms$' \
