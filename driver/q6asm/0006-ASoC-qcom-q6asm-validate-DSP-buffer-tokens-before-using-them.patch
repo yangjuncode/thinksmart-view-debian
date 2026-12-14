@@ -1,0 +1,92 @@
+From: thinksmart-view-debian integration <root@localhost>
+Subject: [PATCH] ASoC: qcom: q6asm: validate DSP buffer tokens before using them
+
+Origin: isilweo/thinksmart-view-mainline tsv-v7.1.3-r2.patch, adapted to
+the 0001-0003 series carried here.
+
+The token in a read/write-done event indexes the period buffer array. A
+stale or malformed DSP response during stream teardown could therefore be
+used out of bounds, and a read completion advanced hw_ptr before the DMA
+address had been validated. Reject events when the buffer ring is being
+freed, bounds-check the token, and advance the capture hardware pointer
+only after the returned address matches the buffer.
+
+---
+--- a/sound/soc/qcom/qdsp6/q6asm.c
++++ b/sound/soc/qcom/qdsp6/q6asm.c
+@@ -679,23 +679,30 @@
+ 		client_event = ASM_CLIENT_EVENT_DATA_WRITE_DONE;
+ 		if (ac->io_mode & ASM_SYNC_IO_MODE) {
+ 			phys_addr_t phys;
+-			int token = hdr->token & ASM_WRITE_TOKEN_MASK;
++			u32 token = hdr->token & ASM_WRITE_TOKEN_MASK;
+ 
+ 			guard(spinlock_irqsave)(&ac->lock);
+ 
+ 			port =  &ac->port[SNDRV_PCM_STREAM_PLAYBACK];
+ 
+-			if (!port->buf) {
++			/* num_periods is 0 once the buffers are being freed */
++			if (!port->buf || !port->num_periods) {
+ 				ret = 0;
+ 				goto done;
+ 			}
+ 
++			if (token >= port->num_periods) {
++				dev_err_ratelimited(ac->dev, "Invalid write token %u\n",
++						    token);
++				ret = -EINVAL;
++				goto done;
++			}
++
+ 			phys = port->buf[token].phys;
+ 
+ 			if (lower_32_bits(phys) != result->opcode ||
+ 			    upper_32_bits(phys) != result->status) {
+-				dev_err(ac->dev, "Expected addr %pa\n",
+-					&port->buf[token].phys);
++				dev_err(ac->dev, "Expected addr %pa\n", &phys);
+ 				ret = -EINVAL;
+ 				goto done;
+ 			}
+@@ -706,27 +713,35 @@
+ 		client_event = ASM_CLIENT_EVENT_DATA_READ_DONE;
+ 		if (ac->io_mode & ASM_SYNC_IO_MODE) {
+ 			struct asm_data_cmd_read_v2_done *done = data->payload;
++			u32 token = hdr->token;
+ 			phys_addr_t phys;
+ 
+ 			guard(spinlock_irqsave)(&ac->lock);
+ 			port =  &ac->port[SNDRV_PCM_STREAM_CAPTURE];
+-			if (!port->buf) {
++			/* num_periods is 0 once the buffers are being freed */
++			if (!port->buf || !port->num_periods) {
+ 				ret = 0;
+ 				goto done;
+ 			}
+ 
+-			phys = port->buf[hdr->token].phys;
+-			atomic_set(&port->hw_ptr, hdr->token + 1);
++			if (token >= port->num_periods) {
++				dev_err_ratelimited(ac->dev, "Invalid read token %u\n",
++						    token);
++				ret = -EINVAL;
++				goto done;
++			}
++
++			phys = port->buf[token].phys;
+ 
+ 			if (upper_32_bits(phys) != done->buf_addr_msw ||
+ 			    lower_32_bits(phys) != done->buf_addr_lsw) {
+ 				dev_err(ac->dev, "Expected addr %pa %08x-%08x\n",
+-					&port->buf[hdr->token].phys,
+-					done->buf_addr_lsw,
++					&phys, done->buf_addr_lsw,
+ 					done->buf_addr_msw);
+ 				ret = -EINVAL;
+ 				goto done;
+ 			}
++			atomic_set(&port->hw_ptr, token + 1);
+ 		}
+ 
+ 		break;
