@@ -55,7 +55,7 @@ CUSTOMIZE=${CUSTOMIZE:-}
 WEB=${WEB:-0}
 AIRPLAY=${AIRPLAY:-0}
 CAMERA=${CAMERA:-0}
-DESKTOP=${DESKTOP:-0}
+DESKTOP=${DESKTOP:-1}
 DEBIAN_MIRROR=${DEBIAN_MIRROR:-http://deb.debian.org/debian}
 cd "$REPO"
 P=$(cd "${PARTS_DIR:-image/parts}" && pwd)

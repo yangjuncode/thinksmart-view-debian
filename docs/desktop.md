@@ -1,8 +1,8 @@
 # Touch desktop (`DESKTOP=1`)
 
-`DESKTOP=0` remains the upstream-style headless base system. `DESKTOP=1` adds a small local touch desktop for the
-800×1280 panel. It is a layer, not a different distribution: the same kernel, Mesa, audio, networking and recovery
-rules apply.
+`DESKTOP=1` is the default and adds a small local touch desktop for the 800×1280 panel. `DESKTOP=0` remains the
+upstream-style headless base system for explicit minimal builds. It is a layer, not a different distribution: the
+same kernel, Mesa, audio, networking and recovery rules apply.
 
 ## What is installed
 
@@ -138,5 +138,5 @@ apt-get install --no-install-recommends \
 ```
 
 This writes `thinksmart-launcher-watchdog`, `thinksmart-screen`, `thinksmart-settings` and
-`thinksmart-settings.zh_CN.mo` to `image/parts/`. Then set `DESKTOP=1` in `image/config.env` and run the normal image
-build. CI cross-builds the same artifacts.
+`thinksmart-settings.zh_CN.mo` to `image/parts/`. `DESKTOP=1` is already the default; set `DESKTOP=0` explicitly for
+a headless image, then run the normal image build. CI cross-builds the same artifacts.

@@ -65,17 +65,18 @@ when they are in the parts, `vcnl4000`, the rebuilt `venus-core` and the rebuilt
 - **Audio**: `thinksmart-audio.service` sets up the card at boot. `default` plays on the speaker (volume on the
   amplifier: `amixer -c 0 sset 'Speaker Amp Master' 70`, 0-85) and records from the two microphones; `aplay`/`arecord`
   work without options. Playback is converted to 16 bit (24-bit playback is silent on this card).
-- **Network**: one Wi-Fi profile from `config.env`; firewall open only to `LAN_TCP_PORTS` (default 22) and mDNS from
-  your LAN, plus what applications add in `/etc/nftables.d/`; `<hostname>.local` through avahi.
+- **Network**: clean by default, or one Wi-Fi profile preseeded from `config.env`; firewall open only to
+  `LAN_TCP_PORTS` (default 22) and mDNS from your LAN, plus what applications add in `/etc/nftables.d/`;
+  `<hostname>.local` through avahi.
 - **Access**: `ssh root@<device>` with your key; optional root password for a login on the screen with a USB keyboard.
 
-## Touch desktop (optional)
+## Touch desktop
 
-`DESKTOP=1` installs the local touch desktop: labwc, the rofi application grid, waybar, foot, wvkbd, htop, wayvnc on
-localhost, the C launcher watchdog, the display/proximity daemon and the GTK4 settings application. Advanced
-connection editing is available through `nmtui`/`nmcli` in foot instead of the much heavier nm-connection-editor
-dependency chain. `DESKTOP=0` (the default) keeps the headless base system. The desktop layer is installed after
-`mesa-freedreno` so apt cannot pull Debian's Mesa for its `libgbm`/EGL dependencies. See
+`DESKTOP=1` is the default and installs the local touch desktop: labwc, the rofi application grid, waybar, foot,
+wvkbd, htop, wayvnc on localhost, the C launcher watchdog, the display/proximity daemon and the GTK4 settings
+application. Advanced connection editing is available through `nmtui`/`nmcli` in foot instead of the much heavier
+nm-connection-editor dependency chain. Set `DESKTOP=0` explicitly for the headless base system. The desktop layer is
+installed after `mesa-freedreno` so apt cannot pull Debian's Mesa for its `libgbm`/EGL dependencies. See
 [docs/desktop.md](../docs/desktop.md) for the screen policy, volume keys, settings application and build instructions.
 
 ## Web layer (optional)
