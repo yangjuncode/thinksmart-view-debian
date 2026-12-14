@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
 # Checks on a finished image without the device (root, on the build machine):
-#   bash image/verify.sh <image> [sectors]        (run by build.sh before compressing)
+#   bash image/verify.sh [--clean | --expect ROOT WIFI KEYS] <image> [sectors]
 # Opens the image read-only through loop devices and checks: size, MBR, p1 features (lk2nd), UUIDs in extlinux.conf
 # and fstab, deviceinfo_no_framebuffer=true on the kernel command line (no 10 s wait for fb0 in the initramfs), the
 # TAS5782M module in modules.dep, the q6asm modules (the kernel package's, or both rebuilt from driver/q6asm),
@@ -27,6 +27,13 @@ for t in sfdisk:fdisk tune2fs:e2fsprogs e2fsck:e2fsprogs dmsetup:dmsetup udevadm
     command -v "${t%%:*}" >/dev/null 2>&1 || missing="$missing ${t%%:*} (package ${t#*:})"
 done
 [ -z "$missing" ] || { echo "verify.sh: missing on the build machine:$missing" >&2; exit 2; }
+case ${1:-} in
+    --clean) expect_root=no; expect_wifi=no; expect_keys=no; shift ;;
+    --expect)
+        [ "$#" -ge 5 ] || exit 2
+        expect_root=$2; expect_wifi=$3; expect_keys=$4; shift 4 ;;
+    *) expect_root=auto; expect_wifi=auto; expect_keys=auto ;;
+esac
 IMG=$1
 SECTORS=${2:-14280671}
 KVER=7.1.3-msm8953
@@ -36,7 +43,7 @@ V=$(mktemp -d /tmp/verify-image.XXXXXX)
 ERR=0
 LOOP1=
 LOOP2=
-DMN=verify-image-p1
+DMN=verify-image-p1-${V##*.}
 LOOP_DM=
 
 ok() { echo "  ok    $*"; }
@@ -447,7 +454,7 @@ PYSYNTAX
 [ $? = 0 ] && ok "thinksmart-usbsetup Python syntax" || no "thinksmart-usbsetup Python syntax"
 grep -q '^ExecStart=/usr/local/sbin/thinksmart-usbsetup$' "$V/etc/systemd/system/thinksmart-usbsetup.service" \
     && grep -q '^Requires=thinksmart-usbnet.service$' "$V/etc/systemd/system/thinksmart-usbsetup.service" \
-    && [ ! -e "$V/etc/systemd/system/multi-user.target.wants/thinksmart-usbsetup.service" ] \
+    && grep -q '^Restart=no$' "$V/etc/systemd/system/thinksmart-usbsetup.service" \
     && ok "thinksmart-usbsetup.service: manual USB-only server, not enabled at boot" || no "thinksmart-usbsetup.service"
 
 echo "-- touch desktop"
@@ -537,30 +544,18 @@ if [ -n "$LC" ]; then
 else
     no "/etc/default/locale"
 fi
-if grep -q '^preseeded ssh authorized keys: yes$' "$V/etc/thinksmart-version"; then
-    grep -q '^ssh-' "$V/root/.ssh/authorized_keys" && [ "$(stat -c '%a' "$V/root/.ssh/authorized_keys")" = 600 ] \
-        && ok "root authorized_keys ($(grep -c '^ssh-' "$V/root/.ssh/authorized_keys") keys)" || no "authorized_keys"
-else
-    grep -q '^preseeded ssh authorized keys: no$' "$V/etc/thinksmart-version" && [ ! -e "$V/root/.ssh/authorized_keys" ] \
-        && ok "clean image: no preseeded root authorized_keys" || no "unexpected/missing ssh authorized_keys state"
-fi
-awk -F: '$1=="root"{exit !($2 ~ /^(\$|!)/)}' "$V/etc/shadow" && ok "root password set or locked" || no "root without password"
+python3 -B "$(dirname "$0")/verify-policy.py" "$V" "$expect_root" "$expect_wifi" "$expect_keys" \
+    && ok "root, authorized keys, NetworkManager profiles, manual USB setup and project files" \
+    || no "image policy"
 grep -q '^PasswordAuthentication no' "$V/etc/ssh/sshd_config.d/thinksmart.conf" && ok "ssh without passwords" || no "sshd"
 if find "$V/etc/ssh" -maxdepth 1 -name 'ssh_host_*_key' -print -quit | grep -q .; then
     no "ssh host private keys embedded in the image"
 else
-    grep -q '^ExecStart=/usr/bin/ssh-keygen -A$' "$V/etc/systemd/system/thinksmart-ssh-hostkeys.service" \
+    [ -L "$V/etc/systemd/system/ssh.service.wants/thinksmart-ssh-hostkeys.service" ] \
+        && [ ! -L "$V/etc/systemd/system/ssh.service.wants/sshd-keygen.service" ] \
+        && grep -q '^ExecStart=/usr/bin/ssh-keygen -A$' "$V/etc/systemd/system/thinksmart-ssh-hostkeys.service" \
         && grep -q '^Before=ssh.service$' "$V/etc/systemd/system/thinksmart-ssh-hostkeys.service" \
         && ok "no ssh host keys in image; generated before first sshd start" || no "thinksmart-ssh-hostkeys.service"
-fi
-WP=$V/etc/NetworkManager/system-connections/wifi.nmconnection
-if grep -q '^preseeded Wi-Fi profile: yes$' "$V/etc/thinksmart-version"; then
-    [ "$(stat -c '%a %U' "$WP" 2>/dev/null)" = "600 root" ] && ok "Wi-Fi profile 0600 root" || no "permissions of the Wi-Fi profile"
-    grep -q '^ssid=.' "$WP" && grep -q '^psk=.' "$WP" && grep -q '^autoconnect-retries=0$' "$WP" \
-        && ok "Wi-Fi profile: SSID and PSK present, infinite retries$(grep -q '^cloned-mac-address=' "$WP" && echo ', fixed MAC')" || no "Wi-Fi profile"
-else
-    grep -q '^preseeded Wi-Fi profile: no$' "$V/etc/thinksmart-version" && [ ! -e "$WP" ] \
-        && ok "clean image: no preseeded Wi-Fi profile" || no "unexpected/missing Wi-Fi profile state"
 fi
 grep -q '^wifi.scan-rand-mac-address=no' "$V/etc/NetworkManager/conf.d/thinksmart.conf" && ok "scans without random MAC" || no "NM conf"
 grep -q '^Storage=volatile' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \

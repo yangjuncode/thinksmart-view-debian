@@ -32,6 +32,10 @@ jobs:
           done)
           echo "$files"
           shellcheck -S warning $files
+      - name: Image policy and USB regressions
+        run: |
+          image/test-verify-policy.sh
+          python3 -B image/test-usb.py
       - name: No private data
         env:
           # optional repository secret: extra literal patterns, one per line (host names, SSIDs, serial numbers)

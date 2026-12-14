@@ -56,6 +56,7 @@ WEB=${WEB:-0}
 AIRPLAY=${AIRPLAY:-0}
 CAMERA=${CAMERA:-0}
 DESKTOP=${DESKTOP:-1}
+ALLOW_UNMANAGED=${ALLOW_UNMANAGED:-0}
 DEBIAN_MIRROR=${DEBIAN_MIRROR:-http://deb.debian.org/debian}
 cd "$REPO"
 P=$(cd "${PARTS_DIR:-image/parts}" && pwd)
@@ -254,6 +255,10 @@ if [ -n "$SSH_AUTHORIZED_KEYS_FILE" ] && [ ! -s "$SSH_AUTHORIZED_KEYS_FILE" ]; t
     echo "SSH_AUTHORIZED_KEYS_FILE ($SSH_AUTHORIZED_KEYS_FILE) missing or empty" >&2
     exit 1
 fi
+if [ "$DESKTOP" = 0 ] && [ "$ALLOW_UNMANAGED" != 1 ] && [ -z "$SSH_AUTHORIZED_KEYS_FILE$ROOT_PASSWORD$CUSTOMIZE" ]; then
+    echo "DESKTOP=0 has no management entry: set SSH_AUTHORIZED_KEYS_FILE, ROOT_PASSWORD, CUSTOMIZE, or explicitly set ALLOW_UNMANAGED=1" >&2
+    exit 1
+fi
 if [ -n "$CUSTOMIZE" ]; then
     CUSTOMIZE=$(cd "$(dirname "$CUSTOMIZE")" && pwd)/$(basename "$CUSTOMIZE")
     [ -r "$CUSTOMIZE" ] || { echo "CUSTOMIZE script $CUSTOMIZE not found" >&2; exit 1; }
@@ -385,9 +390,15 @@ umount "$R/var/cache/apt/archives"
 
 # --- configuration files -------------------------------------------------------------------------------------------
 step "configuration"
-(cd "$FS" && find . -type f ! -name '*.in' | while read -r f; do install_file "$f" "$R/${f#./}"; done)
+install_template() (
+    set -o pipefail
+    cd "$1" || exit 1
+    find . -name __pycache__ -prune -o -type f ! -name '*.in' ! -name '*.pyc' ! -name '*.pyo' -print0 |
+        while IFS= read -r -d '' f; do install_file "$f" "$R/${f#./}"; done
+)
+install_template "$FS"
 if [ "$DESKTOP" = 1 ]; then
-    (cd "$DFS" && find . -type f | while read -r f; do install_file "$f" "$R/${f#./}"; done)
+    install_template "$DFS"
 fi
 sed -e "s/@BOOT_UUID@/$BOOT_UUID/; s/@ROOT_UUID@/$ROOT_UUID/" "$FS/etc/fstab.in" > "$R/etc/fstab"
 sed -e "s|@LAN_V4@|{ $LAN_V4 }|; s|@LAN_V6@|{ $LAN_V6 }|; s|@LAN_TCP_PORTS@|{ $(echo "$LAN_TCP_PORTS" | sed 's/[ ,]\{1,\}/, /g') }|g" "$FS/etc/nftables.conf.in" > "$R/etc/nftables.conf"
@@ -578,6 +589,7 @@ SERVICES="NetworkManager ssh systemd-timesyncd nftables avahi-daemon msm-firmwar
     thinksmart-audio thinksmart-light thinksmart-boot-report thinksmart-boot-report-done thinksmart-zram
     thinksmart-usbnet thinksmart-ssh-hostkeys systemd-networkd"
 [ "$DESKTOP" = 0 ] || SERVICES="$SERVICES thinksmart-labwc thinksmart-screen"
+in_chroot systemctl disable sshd-keygen.service
 # shellcheck disable=SC2086
 in_chroot systemctl enable $SERVICES
 if [ "$DESKTOP" = 1 ]; then
@@ -616,6 +628,10 @@ step "version and cleanup"
 repo_git() { git -c safe.directory="$REPO" -C "$REPO" "$@"; }
 COMMIT=$(repo_git rev-parse --short HEAD 2>/dev/null || echo unknown)
 [ -z "$(repo_git status --porcelain 2>/dev/null)" ] || COMMIT="$COMMIT+changes"
+expect_root=no; expect_wifi=no; expect_keys=no
+[ -z "$ROOT_PASSWORD" ] || expect_root=yes
+[ -z "$WIFI_SSID" ] || expect_wifi=yes
+[ -z "$SSH_AUTHORIZED_KEYS_FILE" ] || expect_keys=yes
 cat > "$R/etc/thinksmart-version" <<EOF
 thinksmart-view-debian, Debian image built on $(date '+%F %T')
 repository: $COMMIT
@@ -623,8 +639,9 @@ Debian: $(cat "$R/etc/debian_version") arm64 (systemd $(in_chroot dpkg-query -W 
 kernel: $KVER (postmarketOS linux-postmarketos-qcom-msm8953, frozen), postmarketOS initramfs
 Mesa: $(in_chroot dpkg-query -W -f='${Version}' mesa-freedreno) (mesa-freedreno, freedreno only, libglvnd vendor)
 desktop: $([ "$DESKTOP" = 1 ] && echo "labwc/rofi/waybar (DESKTOP=1)" || echo off)
-preseeded Wi-Fi profile: $([ -n "$WIFI_SSID" ] && echo yes || echo no)
-preseeded ssh authorized keys: $([ -n "$SSH_AUTHORIZED_KEYS_FILE" ] && echo yes || echo no)
+preseeded Wi-Fi profile: $expect_wifi
+preseeded ssh authorized keys: $expect_keys
+preseeded root password: $expect_root
 web layer: $([ "$WEB" = 1 ] && in_chroot dpkg-query -W -f='WPE WebKit ${Version}' libwpewebkit-2.0-1 || echo off)
 AirPlay runtime: $([ "$AIRPLAY" = 1 ] && in_chroot dpkg-query -W -f='GStreamer ${Version}' libgstreamer1.0-0 || echo off)
 ${EXTRA:-customization: none}
@@ -672,7 +689,7 @@ df -h "$M" "$M/boot" | sed 's/^/  /'
 unmount_all
 
 step "verify"
-bash "$REPO/image/verify.sh" "$IMG" "$SYSTEM_SECTORS"
+bash "$REPO/image/verify.sh" --expect "$expect_root" "$expect_wifi" "$expect_keys" "$IMG" "$SYSTEM_SECTORS"
 
 step "compressed copy"
 pigz -c -6 "$IMG" > "$IMG.gz.tmp"
