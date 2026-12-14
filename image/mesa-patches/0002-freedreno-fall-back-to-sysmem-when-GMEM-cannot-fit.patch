@@ -1,0 +1,74 @@
+From: Andrea <26578395+m0s4ik@users.noreply.github.com>
+Subject: [PATCH] freedreno: fall back to sysmem when GMEM cannot fit
+
+calc_nbins() keeps adding bins while layout_gmem() does not fit. Once the
+bins are already down to their tile alignment, adding more of them cannot
+make them smaller: the loop never ends and the process spins at 100% in
+layout_gmem(). The MSAA depth/stencil sizing fix in 0001 removes the known
+trigger, but other framebuffer combinations can still exceed GMEM even at
+the minimum tile size.
+
+Mark the GMEM state as no-fit at that point and let fd_gmem_render_tiles()
+use the existing sysmem/bypass path instead. This is the fallback half of
+thinksmart-ubuntu-image/mesa/freedreno-gmem-fix.patch, without its sizing
+half (already covered by 0001 in a narrower form). Unlike that patch, the
+width limit uses the same effective alignment as calc_nbins(): a multiplanar
+YUV key can require a wider bin alignment than the screen's tile_align_w.
+
+---
+--- a/src/gallium/drivers/freedreno/freedreno_gmem.c
++++ b/src/gallium/drivers/freedreno/freedreno_gmem.c
+@@ -233,6 +233,15 @@
+     * constraints:
+     */
+    while (!layout_gmem(key, nbins_x, nbins_y, gmem)) {
++      /* Once the bins are down to their alignment, more bins cannot make
++       * them any smaller. Give up instead of looping forever, and let the
++       * caller render this batch in sysmem.
++       */
++      if (gmem->bin_w <= align_w &&
++          gmem->bin_h <= screen->info->tile_align_h) {
++         gmem->no_fit = true;
++         return;
++      }
+       if (nbins_y > nbins_x) {
+          nbins_x++;
+       } else {
+@@ -754,6 +763,19 @@
+       sysmem = true;
+    }
+ 
++   struct fd_gmem_stateobj *gmem = NULL;
++   if (!batch->nondraw && !sysmem) {
++      gmem = lookup_gmem_state(batch, false, false);
++      if (gmem->no_fit && ctx->emit_sysmem_prep) {
++         DBG("%p: %ux%u does not fit in GMEM, rendering in sysmem", batch,
++             pfb->width, pfb->height);
++         fd_screen_lock(ctx->screen);
++         fd_gmem_reference(&gmem, NULL);
++         fd_screen_unlock(ctx->screen);
++         sysmem = true;
++      }
++   }
++
+    fd_reset_wfi(batch);
+ 
+    ctx->stats.batch_total++;
+@@ -775,7 +797,6 @@
+       trace_end_render_pass(&batch->trace, batch->gmem);
+       ctx->stats.batch_sysmem++;
+    } else {
+-      struct fd_gmem_stateobj *gmem = lookup_gmem_state(batch, false, false);
+       batch->gmem_state = gmem;
+       trace_render_gmem(&batch->trace, batch->gmem, gmem->nbins_x, gmem->nbins_y,
+                         gmem->bin_w, gmem->bin_h);
+--- a/src/gallium/drivers/freedreno/freedreno_gmem.h
++++ b/src/gallium/drivers/freedreno/freedreno_gmem.h
+@@ -44,6 +44,7 @@
+    uint16_t width, height;
+    uint16_t maxpw, maxph; /* maximum pipe width/height */
+    uint8_t num_vsc_pipes; /* number of pipes for a20x */
++   bool no_fit;           /* even the smallest bins exceed GMEM */
+ 
+    struct fd_vsc_pipe vsc_pipe[32];
+    struct fd_tile *tile;

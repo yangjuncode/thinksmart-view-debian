@@ -49,9 +49,9 @@ case "$VER" in
 esac
 [ -n "$SUM" ] || { echo "no known sha256 for Mesa $VER: set MESA_SHA256 (after checking the .sig)" >&2; exit 1; }
 # The revision counts our own changes on one Mesa release (image/mesa-patches/ or build options): 26.3.0-2 was the
-# first with 0001 (GMEM sizing with MSAA: no more endless loop, no FD_MESA_DEBUG=sysmem needed); 26.3.2-1 carries it
-# too; 26.3.2-2 enables ES1 so GTK 4.18's default EGL config query can match.
-DEBVER=${VER/-rc/\~rc}-${MESA_DEBREV:-2}
+# first with 0001 (GMEM sizing with MSAA); 26.3.2-1 carries it too; 26.3.2-2 enables ES1 so GTK 4.18's default
+# EGL config query can match; 26.3.2-3 falls back to sysmem when even the smallest bin cannot fit in GMEM.
+DEBVER=${VER/-rc/\~rc}-${MESA_DEBREV:-3}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${PARTS_DIR:-$REPO/image/parts}
 W=${MESA_WORK:-/var/tmp/mesa-freedreno-build}
