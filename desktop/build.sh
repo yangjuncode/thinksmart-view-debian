@@ -12,13 +12,18 @@ W=${DESKTOP_WORK:-/tmp/thinksmart-desktop-build}
 CC=${AARCH64_CC:-aarch64-linux-gnu-gcc}
 STRIP=${AARCH64_STRIP:-aarch64-linux-gnu-strip}
 SCANNER=${WAYLAND_SCANNER:-wayland-scanner}
+PKGCONFIG=${AARCH64_PKG_CONFIG:-aarch64-linux-gnu-pkg-config}
 
-for t in "$CC" "$STRIP" "$SCANNER"; do
+for t in "$CC" "$STRIP" "$SCANNER" "$PKGCONFIG" msgfmt; do
     command -v "$t" >/dev/null 2>&1 || { echo "missing $t (see desktop/README.md)" >&2; exit 1; }
 done
 [ -e /usr/include/wayland-client.h ] || { echo "missing /usr/include/wayland-client.h (libwayland-dev)" >&2; exit 1; }
 [ -e /usr/lib/aarch64-linux-gnu/libwayland-client.so ] || {
     echo "missing arm64 libwayland-client.so (dpkg --add-architecture arm64; install libwayland-dev:arm64)" >&2
+    exit 1
+}
+"$PKGCONFIG" --exists gtk4 || {
+    echo "missing arm64 GTK4 development files (libgtk-4-dev:arm64)" >&2
     exit 1
 }
 
@@ -50,5 +55,17 @@ compile thinksmart-screen \
     "$W/wlr-output-power-management-unstable-v1.c" \
     "$W/ext-idle-notify-v1.c"
 
+GTK4_CFLAGS=$("$PKGCONFIG" --cflags gtk4)
+GTK4_LIBS=$("$PKGCONFIG" --libs gtk4)
+# pkg-config output must split into individual compiler/linker arguments.
+# shellcheck disable=SC2086
+"$CC" -O2 -Wall -Wextra -Werror -fPIE -DGETTEXT_PACKAGE=\"thinksmart-settings\" \
+    $GTK4_CFLAGS "$REPO/desktop/src/thinksmart-settings.c" -o "$W/thinksmart-settings" $GTK4_LIBS
+"$STRIP" "$W/thinksmart-settings"
+install -m 0755 "$W/thinksmart-settings" "$OUT/thinksmart-settings"
+msgfmt --check -o "$W/thinksmart-settings.zh_CN.mo" "$REPO/desktop/po/zh_CN.po"
+install -m 0644 "$W/thinksmart-settings.zh_CN.mo" "$OUT/thinksmart-settings.zh_CN.mo"
+
 echo "built: $OUT/thinksmart-launcher-watchdog"
 echo "built: $OUT/thinksmart-screen"
+echo "built: $OUT/thinksmart-settings"
