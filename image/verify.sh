@@ -440,12 +440,16 @@ grep -q '^ssid=.' "$WP" && grep -q '^psk=.' "$WP" && grep -q '^autoconnect-retri
     && ok "Wi-Fi profile: SSID and PSK present, infinite retries$(grep -q '^cloned-mac-address=' "$WP" && echo ', fixed MAC')" || no "Wi-Fi profile"
 grep -q '^wifi.scan-rand-mac-address=no' "$V/etc/NetworkManager/conf.d/thinksmart.conf" && ok "scans without random MAC" || no "NM conf"
 grep -q '^Storage=volatile' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \
-    && grep -q '^RuntimeMaxUse=256M' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \
+    && grep -q '^Compress=yes' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \
+    && grep -q '^RuntimeMaxUse=64M' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \
     && grep -q '^MaxRetentionSec=3day' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \
-    && ok "journal in RAM: volatile, at most 256M or 3 days" || no "journald"
+    && ok "journal in RAM: volatile, compressed, at most 64M or 3 days" || no "journald"
 grep -q '^tmpfs[[:space:]]*/var/tmp[[:space:]]*tmpfs[[:space:]].*mode=1777,size=256M' "$V/etc/fstab" \
     && grep -q '^tmpfs[[:space:]]*/var/log[[:space:]]*tmpfs[[:space:]].*mode=0755,size=256M' "$V/etc/fstab" \
     && ok "/var/tmp and /var/log are tmpfs (256M upper bounds)" || no "tmpfs /var/tmp or /var/log"
+grep -q '^d /var/log/apt 0755 root root -$' "$V/etc/tmpfiles.d/thinksmart-var-log.conf" \
+    && grep -q '^f /var/log/dpkg.log 0644 root root -$' "$V/etc/tmpfiles.d/thinksmart-var-log.conf" \
+    && ok "tmpfiles recreates apt/dpkg logs on the volatile /var/log" || no "tmpfiles /var/log"
 grep -q '^vm.swappiness=100$' "$V/etc/sysctl.d/99-zram.conf" && grep -q '^vm.page-cluster=0$' "$V/etc/sysctl.d/99-zram.conf" \
     && ok "zram sysctl: swappiness 100, page-cluster 0" || no "99-zram.conf"
 grep -q '^options msm enable_eviction=N$' "$V/etc/modprobe.d/msm-eviction.conf" \
