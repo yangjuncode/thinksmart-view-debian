@@ -135,14 +135,13 @@ any: `WEB=1`, `AIRPLAY=1`, `CAMERA=1`). No repository yet? Open an issue with a 
 > Installing rewrites the eMMC. The guide starts with a **full backup over EDL**, the only way back to the Lenovo
 > firmware.
 
-There is no ready-made image: it would contain your Wi-Fi password and ssh keys, and the kernel and firmware come from
-postmarketOS and your own device. After putting the parts in `image/parts/` (kernel files, speaker driver, Mesa: see
-the guide), you build it with one script:
+There is no ready-made image: the kernel and firmware come from postmarketOS and your own device. After putting the
+parts in `image/parts/` (kernel files, speaker driver, Mesa: see the guide), you build it with one script:
 
 ```bash
 git clone https://github.com/m0s4ik/thinksmart-view-debian.git
 cd thinksmart-view-debian
-cp image/config.env.example image/config.env && chmod 600 image/config.env   # Wi-Fi, ssh key, time zone, firewall
+cp image/config.env.example image/config.env && chmod 600 image/config.env   # clean by default; optional Wi-Fi/ssh preseeding
 sudo ./image/build.sh image/config.env                                         # ~10 min, ends with VERIFY OK
 ```
 
@@ -222,7 +221,7 @@ Copyright (C) 2026 Andrea Mattera.
 - `image/rootfs/usr/local/sbin/msm-firmware-loader.sh` is based on postmarketOS's msm-firmware-loader and stays under
   its MIT license (rewritten in v0.6 to start fewer processes, same result).
 - **Built images** also contain third-party components under their own licenses: Debian packages, Mesa (MIT and
-  others), the postmarketOS kernel, initramfs, firmware and UCM profiles. The firmware is proprietary and the image
-  holds your secrets (Wi-Fi password, ssh host keys): **do not redistribute built images**.
+  others), the postmarketOS kernel, initramfs, firmware and UCM profiles. The firmware is proprietary, and a
+  preseeded image can hold personal secrets (Wi-Fi password, ssh authorized keys): **do not redistribute built images**.
 
 This project is not affiliated with or endorsed by Lenovo. Lenovo and ThinkSmart are trademarks of their owner.

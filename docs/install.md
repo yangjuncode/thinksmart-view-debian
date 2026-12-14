@@ -3,8 +3,8 @@
 From a sealed ThinkSmart View to Debian with audio, Wi-Fi and ssh, step by step. Plan an afternoon: most of the time
 is waiting (backup ~10 min, image build ~10 min, flashing ~5 min).
 
-There is **no ready-made image to download**: the image contains your Wi-Fi password and ssh keys, and the kernel,
-firmware and modules come from postmarketOS and from your own device. You build it yourself with one script.
+There is **no ready-made image to download**: the kernel, firmware and modules come from postmarketOS and from your
+own device. You build it yourself with one script.
 
 > Everything below rewrites the eMMC of the device. Do the full backup in step 2 first: it is the only way back to
 > the original Lenovo firmware.
@@ -197,7 +197,7 @@ evtest                                  # touch and volume keys (apt install evt
 | Speaker volume | `amixer -c 0 sset 'Speaker Amp Master' N` (0-85); at boot, in percent, from `/var/lib/thinksmart/volume` or `/etc/default/thinksmart-audio` |
 | Screen brightness | `/sys/class/backlight/backlight/brightness` (0-4095) |
 | Update Debian | `apt update && apt upgrade` (kernel and modules are untouched) |
-| Rebuild everything | `sudo ./image/build.sh image/config.env` and flash again (step 7, no repartitioning): the ssh host keys stay the same as long as you keep the same `WORK_DIR` (they live in its `cache/`) |
+| Rebuild everything | `sudo ./image/build.sh image/config.env` and flash again (step 7, no repartitioning): machine-id and ssh host keys are generated again on the device's first boot, so ssh host-key verification notices after a reflash are expected |
 | Logs | `journalctl -b`, audio: `journalctl -u thinksmart-audio` |
 
 ## If something goes wrong

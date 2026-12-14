@@ -416,7 +416,7 @@ fi
 
 echo "-- services"
 for s in NetworkManager ssh systemd-timesyncd nftables avahi-daemon msm-firmware-loader thinksmart-audio thinksmart-light \
-         thinksmart-boot-report thinksmart-boot-report-done thinksmart-zram thinksmart-usbnet systemd-networkd; do
+         thinksmart-boot-report thinksmart-boot-report-done thinksmart-zram thinksmart-usbnet thinksmart-ssh-hostkeys systemd-networkd; do
     st=$(enabled "$s"); [ "$st" = enabled ] && ok "$s: $st" || no "$s: $st"
 done
 for s in alsa-restore alsa-state; do
@@ -510,7 +510,8 @@ fi
 echo "-- system"
 echo "  hostname $(cat "$V/etc/hostname")"
 grep -q "^127.0.1.1[[:space:]]*$(cat "$V/etc/hostname")\$" "$V/etc/hosts" && ok "/etc/hosts" || no "/etc/hosts"
-grep -Eq '^[0-9a-f]{32}$' "$V/etc/machine-id" && ok "machine-id" || no "machine-id"
+[ ! -s "$V/etc/machine-id" ] && [ "$(readlink "$V/var/lib/dbus/machine-id")" = /etc/machine-id ] \
+    && ok "machine-id absent: generated per device on first boot" || no "machine-id is embedded in the image"
 echo "  time zone $(readlink "$V/etc/localtime")"
 LC=$(sed -n 's/^LANG=//p' "$V/etc/default/locale" 2>/dev/null | head -1)
 if [ -n "$LC" ]; then
@@ -522,15 +523,31 @@ if [ -n "$LC" ]; then
 else
     no "/etc/default/locale"
 fi
-grep -q '^ssh-' "$V/root/.ssh/authorized_keys" && [ "$(stat -c %a "$V/root/.ssh/authorized_keys")" = 600 ] \
-    && ok "root authorized_keys ($(grep -c '^ssh-' "$V/root/.ssh/authorized_keys") keys)" || no "authorized_keys"
+if grep -q '^preseeded ssh authorized keys: yes$' "$V/etc/thinksmart-version"; then
+    grep -q '^ssh-' "$V/root/.ssh/authorized_keys" && [ "$(stat -c '%a' "$V/root/.ssh/authorized_keys")" = 600 ] \
+        && ok "root authorized_keys ($(grep -c '^ssh-' "$V/root/.ssh/authorized_keys") keys)" || no "authorized_keys"
+else
+    grep -q '^preseeded ssh authorized keys: no$' "$V/etc/thinksmart-version" && [ ! -e "$V/root/.ssh/authorized_keys" ] \
+        && ok "clean image: no preseeded root authorized_keys" || no "unexpected/missing ssh authorized_keys state"
+fi
 awk -F: '$1=="root"{exit !($2 ~ /^(\$|!)/)}' "$V/etc/shadow" && ok "root password set or locked" || no "root without password"
 grep -q '^PasswordAuthentication no' "$V/etc/ssh/sshd_config.d/thinksmart.conf" && ok "ssh without passwords" || no "sshd"
-check "ssh host keys" test -s "$V/etc/ssh/ssh_host_ed25519_key"
+if find "$V/etc/ssh" -maxdepth 1 -name 'ssh_host_*_key' -print -quit | grep -q .; then
+    no "ssh host private keys embedded in the image"
+else
+    grep -q '^ExecStart=/usr/bin/ssh-keygen -A$' "$V/etc/systemd/system/thinksmart-ssh-hostkeys.service" \
+        && grep -q '^Before=ssh.service$' "$V/etc/systemd/system/thinksmart-ssh-hostkeys.service" \
+        && ok "no ssh host keys in image; generated before first sshd start" || no "thinksmart-ssh-hostkeys.service"
+fi
 WP=$V/etc/NetworkManager/system-connections/wifi.nmconnection
-[ "$(stat -c '%a %U' "$WP")" = "600 root" ] && ok "Wi-Fi profile 0600 root" || no "permissions of the Wi-Fi profile"
-grep -q '^ssid=.' "$WP" && grep -q '^psk=.' "$WP" && grep -q '^autoconnect-retries=0$' "$WP" \
-    && ok "Wi-Fi profile: SSID and PSK present, infinite retries$(grep -q '^cloned-mac-address=' "$WP" && echo ', fixed MAC')" || no "Wi-Fi profile"
+if grep -q '^preseeded Wi-Fi profile: yes$' "$V/etc/thinksmart-version"; then
+    [ "$(stat -c '%a %U' "$WP" 2>/dev/null)" = "600 root" ] && ok "Wi-Fi profile 0600 root" || no "permissions of the Wi-Fi profile"
+    grep -q '^ssid=.' "$WP" && grep -q '^psk=.' "$WP" && grep -q '^autoconnect-retries=0$' "$WP" \
+        && ok "Wi-Fi profile: SSID and PSK present, infinite retries$(grep -q '^cloned-mac-address=' "$WP" && echo ', fixed MAC')" || no "Wi-Fi profile"
+else
+    grep -q '^preseeded Wi-Fi profile: no$' "$V/etc/thinksmart-version" && [ ! -e "$WP" ] \
+        && ok "clean image: no preseeded Wi-Fi profile" || no "unexpected/missing Wi-Fi profile state"
+fi
 grep -q '^wifi.scan-rand-mac-address=no' "$V/etc/NetworkManager/conf.d/thinksmart.conf" && ok "scans without random MAC" || no "NM conf"
 grep -q '^Storage=volatile' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \
     && grep -q '^Compress=yes' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \

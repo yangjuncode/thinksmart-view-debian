@@ -10,7 +10,7 @@
 # Runs on any Debian/Ubuntu x86_64 or arm64 machine as root (debootstrap + qemu-user-static, installed if missing).
 # It never touches the device: repartitioning and flashing over EDL are separate steps (docs/flashing.md).
 #
-# Inputs:  config.env (see config.env.example: Wi-Fi, ssh key, root password, ...)
+# Inputs:  config.env (see config.env.example; Wi-Fi, ssh authorized keys and root password are optional preseeding)
 #          $PARTS_DIR  device files (docs/kernel.md): boot.tar, modules-7.1.3-msm8953.tar, firmware.tar, ucm.tar,
 #                      snd-soc-tas5782m.ko
 #                      mesa-freedreno_<ver>_arm64.deb (image/build-mesa.sh)
@@ -42,7 +42,10 @@ DEVICE_HOSTNAME=${DEVICE_HOSTNAME:-thinksmart}
 TIMEZONE=${TIMEZONE:-Etc/UTC}
 LOCALE=${LOCALE:-C.UTF-8}
 WIFI_COUNTRY=${WIFI_COUNTRY:-}
+WIFI_SSID=${WIFI_SSID:-}
+WIFI_PSK=${WIFI_PSK:-}
 WIFI_MAC=${WIFI_MAC:-}
+SSH_AUTHORIZED_KEYS_FILE=${SSH_AUTHORIZED_KEYS_FILE:-}
 ROOT_PASSWORD=${ROOT_PASSWORD:-}
 LAN_V4=${LAN_V4:-192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12}
 LAN_V6=${LAN_V6:-fc00::/7, fe80::/10}
@@ -241,8 +244,16 @@ elif [ -s "$P/snd-soc-msm8916-digital.ko" ] || [ -s "$P/$DMIC_DTB" ]; then
     echo "only one of $P/snd-soc-msm8916-digital.ko and $P/$DMIC_DTB: the DMIC clock fix is installed together" >&2
     exit 1
 fi
-[ -n "${WIFI_SSID:-}" ] && [ -n "${WIFI_PSK:-}" ] || { echo "WIFI_SSID and WIFI_PSK are required" >&2; exit 1; }
-[ -s "${SSH_AUTHORIZED_KEYS_FILE:-}" ] || { echo "SSH_AUTHORIZED_KEYS_FILE (${SSH_AUTHORIZED_KEYS_FILE:-}) missing or empty" >&2; exit 1; }
+# Personal preseeding is optional. Empty Wi-Fi settings build a clean image that is configured later; when an SSID
+# is given, a WPA/WPA2 passphrase is required rather than silently writing an open-network profile.
+if [ -n "$WIFI_SSID$WIFI_PSK" ] && { [ -z "$WIFI_SSID" ] || [ -z "$WIFI_PSK" ]; }; then
+    echo "WIFI_SSID and WIFI_PSK must either both be empty (clean image) or both be set" >&2
+    exit 1
+fi
+if [ -n "$SSH_AUTHORIZED_KEYS_FILE" ] && [ ! -s "$SSH_AUTHORIZED_KEYS_FILE" ]; then
+    echo "SSH_AUTHORIZED_KEYS_FILE ($SSH_AUTHORIZED_KEYS_FILE) missing or empty" >&2
+    exit 1
+fi
 if [ -n "$CUSTOMIZE" ]; then
     CUSTOMIZE=$(cd "$(dirname "$CUSTOMIZE")" && pwd)/$(basename "$CUSTOMIZE")
     [ -r "$CUSTOMIZE" ] || { echo "CUSTOMIZE script $CUSTOMIZE not found" >&2; exit 1; }
@@ -267,10 +278,11 @@ if [ "$(uname -m)" != aarch64 ]; then
     grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64 || { echo "binfmt qemu-aarch64 without the F flag" >&2; exit 1; }
 fi
 
-# --- identities kept between builds (the device keeps its ssh host keys after a reflash) ---------------------------
+# --- filesystem identities kept between builds ---------------------------------------------------------------------
+# Only the partition UUIDs are kept. machine-id and ssh host keys are deliberately not cached: a clean image must not
+# give every device the same machine identity or host private keys; both are generated on first boot instead.
 [ -s "$C/uuid-boot" ] || cat /proc/sys/kernel/random/uuid > "$C/uuid-boot"
 [ -s "$C/uuid-root" ] || cat /proc/sys/kernel/random/uuid > "$C/uuid-root"
-[ -s "$C/machine-id" ] || tr -d '-' < /proc/sys/kernel/random/uuid > "$C/machine-id"
 BOOT_UUID=$(cat "$C/uuid-boot"); ROOT_UUID=$(cat "$C/uuid-root")
 
 # --- debootstrap ----------------------------------------------------------------------------------------------------
@@ -402,7 +414,8 @@ printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n::1\t\tlocalhost ip6-localhost ip6-
     "$DEVICE_HOSTNAME" > "$R/etc/hosts"
 [ -z "$WIFI_COUNTRY" ] || printf '# Wi-Fi regulatory domain (without it cfg80211 uses the restrictive "world" domain)\noptions cfg80211 ieee80211_regdom=%s\n' \
     "$WIFI_COUNTRY" > "$R/etc/modprobe.d/wifi-country.conf"
-install -m 0444 "$C/machine-id" "$R/etc/machine-id"
+# No machine-id in the image: systemd creates a unique one on first boot. Keep D-Bus's compatibility symlink ready.
+rm -f "$R/etc/machine-id"
 mkdir -p "$R/var/lib/dbus"; ln -sf /etc/machine-id "$R/var/lib/dbus/machine-id"
 
 # root: ssh with key only; password for the console, or locked
@@ -412,20 +425,20 @@ else
     in_chroot passwd -l root >/dev/null
 fi
 install -d -m 0700 "$R/root/.ssh"
-install -m 0600 "$SSH_AUTHORIZED_KEYS_FILE" "$R/root/.ssh/authorized_keys"
+if [ -n "$SSH_AUTHORIZED_KEYS_FILE" ]; then
+    install -m 0600 "$SSH_AUTHORIZED_KEYS_FILE" "$R/root/.ssh/authorized_keys"
+else
+    rm -f "$R/root/.ssh/authorized_keys"
+fi
 # /var/lib/thinksmart/volume: speaker volume restored at boot by thinksmart-audio (applications may write it)
 mkdir -p "$R/var/lib/thinksmart"
 
-# ssh host keys: the same at every build
-if ls "$C"/ssh/ssh_host_*_key >/dev/null 2>&1; then
-    rm -f "$R"/etc/ssh/ssh_host_*
-    cp -p "$C"/ssh/ssh_host_* "$R/etc/ssh/"
-else
-    mkdir -p "$C/ssh"; chmod 700 "$C/ssh"
-    cp -p "$R"/etc/ssh/ssh_host_* "$C/ssh/"
-fi
+# No ssh host keys in the image. They are machine secrets and must differ between devices; the service enabled below
+# generates them before sshd starts on first boot.
+rm -f "$R"/etc/ssh/ssh_host_*
 
-# Wi-Fi: NetworkManager profile (written from the environment, never on a command line or in a log)
+# Wi-Fi: optional personal NetworkManager profile (written from the environment, never on a command line or in a log)
+if [ -n "$WIFI_SSID" ]; then
 WIFI_SSID=$WIFI_SSID WIFI_PSK=$WIFI_PSK WIFI_MAC=$WIFI_MAC python3 - "$R/etc/NetworkManager/system-connections/wifi.nmconnection" <<'PY'
 import os, sys, uuid
 
@@ -465,6 +478,9 @@ os.write(fd, text.encode())
 os.close(fd)
 os.chmod(sys.argv[1], 0o600)
 PY
+else
+    rm -f "$R/etc/NetworkManager/system-connections/wifi.nmconnection"
+fi
 
 # --- kernel, modules, firmware, UCM ---------------------------------------------------------------------------------
 step "kernel $KVER, modules, firmware, UCM"
@@ -560,7 +576,7 @@ step "services"
 # thinksmart-boot-report: one journal line per boot (time, CPU speed), details when a boot is slow (docs/boot.md)
 SERVICES="NetworkManager ssh systemd-timesyncd nftables avahi-daemon msm-firmware-loader
     thinksmart-audio thinksmart-light thinksmart-boot-report thinksmart-boot-report-done thinksmart-zram
-    thinksmart-usbnet systemd-networkd"
+    thinksmart-usbnet thinksmart-ssh-hostkeys systemd-networkd"
 [ "$DESKTOP" = 0 ] || SERVICES="$SERVICES thinksmart-labwc thinksmart-screen"
 # shellcheck disable=SC2086
 in_chroot systemctl enable $SERVICES
@@ -607,6 +623,8 @@ Debian: $(cat "$R/etc/debian_version") arm64 (systemd $(in_chroot dpkg-query -W 
 kernel: $KVER (postmarketOS linux-postmarketos-qcom-msm8953, frozen), postmarketOS initramfs
 Mesa: $(in_chroot dpkg-query -W -f='${Version}' mesa-freedreno) (mesa-freedreno, freedreno only, libglvnd vendor)
 desktop: $([ "$DESKTOP" = 1 ] && echo "labwc/rofi/waybar (DESKTOP=1)" || echo off)
+preseeded Wi-Fi profile: $([ -n "$WIFI_SSID" ] && echo yes || echo no)
+preseeded ssh authorized keys: $([ -n "$SSH_AUTHORIZED_KEYS_FILE" ] && echo yes || echo no)
 web layer: $([ "$WEB" = 1 ] && in_chroot dpkg-query -W -f='WPE WebKit ${Version}' libwpewebkit-2.0-1 || echo off)
 AirPlay runtime: $([ "$AIRPLAY" = 1 ] && in_chroot dpkg-query -W -f='GStreamer ${Version}' libgstreamer1.0-0 || echo off)
 ${EXTRA:-customization: none}
@@ -659,7 +677,7 @@ bash "$REPO/image/verify.sh" "$IMG" "$SYSTEM_SECTORS"
 step "compressed copy"
 pigz -c -6 "$IMG" > "$IMG.gz.tmp"
 mv "$IMG.gz.tmp" "$IMG.gz"
-# contains the Wi-Fi PSK, the root password hash and the ssh host keys: root only
+# May contain personal secrets (a preseeded Wi-Fi PSK or root password hash): root only in every case.
 chmod 0600 "$IMG" "$IMG.gz"
 (cd "$OUT" && sha256sum "$NAME" "$NAME.gz" > "$NAME.sha256")
 echo "image:  $IMG ($(du -h --apparent-size "$IMG" | cut -f1), $(du -h "$IMG" | cut -f1) on disk)"

@@ -15,8 +15,9 @@ Flashing over EDL can make the device unbootable, and only the full backup bring
   If either is missing, stop.
 - **Physical steps are the person's**: entering EDL mode (power off, hold Vol+ and Vol−, power on), cables, watching
   the screen. Tell them what to do and wait for them to confirm.
-- **Secrets**: `image/config.env` holds the Wi-Fi password and the root password hash, and the built image holds them
-  plus the ssh host keys. Never print them, commit them (`config.env` is git-ignored: keep it so) or upload the image.
+- **Secrets**: `image/config.env` can hold preseeded Wi-Fi and root passwords or ssh authorized keys, and a
+  preseeded image holds them too. Never print them, commit them (`config.env` is git-ignored: keep it so) or upload
+  any image; machine-id and ssh host keys must not be embedded or cached either.
 - **Sound**: tell the person before playing anything on the speaker (`speaker-test`, `aplay`).
 - `image/build.sh` needs root and loop devices. In a privileged LXC container it creates the missing loop nodes
   itself, and `verify.sh` skips (and says so) the one udev test that needs to open a device-mapper device. If it fails

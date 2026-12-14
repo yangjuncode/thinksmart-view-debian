@@ -32,16 +32,17 @@ built into the image with a [customization script](#customization) or installed 
 ```bash
 cp image/config.env.example image/config.env
 chmod 600 image/config.env
-$EDITOR image/config.env          # Wi-Fi, ssh key, time zone, firewall, ...
+$EDITOR image/config.env          # optional Wi-Fi/ssh preseeding, time zone, firewall, ...
 sudo ./image/build.sh image/config.env
 ```
 
 About 10 minutes (apt runs under qemu). Output in `$WORK_DIR/out/`: `thinksmart-debian-YYYYMMDD.img` (sparse, 6.8 GB
 apparent), `.img.gz` and `.sha256`. The chroot is rebuilt from scratch every time; `.deb` files are cached in
-`$WORK_DIR/cache/`, together with the identities that stay the same across builds (partition UUIDs, `machine-id`, ssh
-host keys, so your ssh client does not complain after a reflash) as long as you keep that directory.
+`$WORK_DIR/cache/`, together with the partition UUIDs that stay the same across builds as long as you keep that
+directory. machine-id and ssh host keys are not cached or embedded: each device generates its own on first boot.
 
-**The image contains your Wi-Fi PSK, the root password hash and the ssh host keys**: do not share it.
+**A preseeded image can contain your Wi-Fi PSK, ssh authorized keys and root password hash**: do not share it. Even a
+clean image contains proprietary firmware and is for installation, not redistribution.
 
 | File | What it does |
 |---|---|
