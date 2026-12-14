@@ -14,7 +14,7 @@ report() {  # report DESCRIPTION REGEX [grep options]
     local what=$1 re=$2 hits
     shift 2
     hits=$(git grep -n -I -E "$@" -e "$re" -- . ':!.github/scripts/check-private.sh' |
-        grep -v -E '192\.168\.0\.0/16|10\.0\.0\.0/8|172\.16\.0\.0/12' || true)
+        grep -v -E '192\.168\.0\.0/16|10\.0\.0\.0/8|172\.16\.0\.0/12|172\.16\.42\.[01](/24)?([^0-9.]|$)' || true)
     if [ -n "$hits" ]; then
         echo "== $what"
         echo "$hits"

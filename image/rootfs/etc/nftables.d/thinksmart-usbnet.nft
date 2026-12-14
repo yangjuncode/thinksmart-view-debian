@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# The point-to-point USB recovery link is independent of the configured LAN ranges. Port 8080 is used only while
+# the USB setup server is running; there is no listener there otherwise.
+iifname "usb0" tcp dport { 22, 8080 } accept comment "ssh and provisioning over the USB recovery link"

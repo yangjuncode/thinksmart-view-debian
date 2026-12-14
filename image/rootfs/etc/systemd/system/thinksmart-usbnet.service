@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+[Unit]
+Description=USB NCM recovery network gadget
+Documentation=man:systemd.network(5)
+After=systemd-modules-load.service systemd-udevd.service
+Before=systemd-networkd.service NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/thinksmart-usbnet start
+ExecStop=/usr/local/sbin/thinksmart-usbnet stop
+
+[Install]
+WantedBy=multi-user.target

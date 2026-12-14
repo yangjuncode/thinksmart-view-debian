@@ -559,7 +559,8 @@ tar -xf "$P/ucm.tar" -C "$R/usr/share/alsa/ucm2" --no-same-owner
 step "services"
 # thinksmart-boot-report: one journal line per boot (time, CPU speed), details when a boot is slow (docs/boot.md)
 SERVICES="NetworkManager ssh systemd-timesyncd nftables avahi-daemon msm-firmware-loader
-    thinksmart-audio thinksmart-light thinksmart-boot-report thinksmart-boot-report-done thinksmart-zram"
+    thinksmart-audio thinksmart-light thinksmart-boot-report thinksmart-boot-report-done thinksmart-zram
+    thinksmart-usbnet systemd-networkd"
 [ "$DESKTOP" = 0 ] || SERVICES="$SERVICES thinksmart-labwc thinksmart-screen"
 # shellcheck disable=SC2086
 in_chroot systemctl enable $SERVICES

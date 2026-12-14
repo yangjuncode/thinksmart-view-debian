@@ -1,0 +1,142 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Create or remove the USB NCM gadget used as the device's direct recovery/provisioning network.
+set -eu
+
+G=/sys/kernel/config/usb_gadget/thinksmart
+IFACE=usb0
+DEVICE_ADDRESS=172.16.42.1/24
+
+log() { echo "thinksmart-usbnet: $*" >&2; }
+
+first_udc() {
+    local u
+    for u in /sys/class/udc/*; do
+        [ -e "$u" ] || continue
+        printf '%s\n' "${u##*/}"
+        return 0
+    done
+    return 1
+}
+
+make_identity() {
+    local seed hash
+    seed=$(cat /etc/machine-id 2>/dev/null || printf 'thinksmart-view')
+    case $seed in
+        ''|*[!0-9a-fA-F]*) seed=thinksmart-view ;;
+    esac
+    hash=$(printf '%s' "$seed" | sha256sum | awk '{print $1}')
+    SERIAL=$(printf '%s' "$hash" | cut -c 1-12 | tr '[:lower:]' '[:upper:]')
+    DEV_MAC=$(printf '02:%s:%s:%s:%s:%s' \
+        "$(printf '%s' "$hash" | cut -c 1-2)" "$(printf '%s' "$hash" | cut -c 3-4)" \
+        "$(printf '%s' "$hash" | cut -c 5-6)" "$(printf '%s' "$hash" | cut -c 7-8)" \
+        "$(printf '%s' "$hash" | cut -c 9-10)")
+    HOST_MAC=$(printf '02:%s:%s:%s:%s:%s' \
+        "$(printf '%s' "$hash" | cut -c 11-12)" "$(printf '%s' "$hash" | cut -c 13-14)" \
+        "$(printf '%s' "$hash" | cut -c 15-16)" "$(printf '%s' "$hash" | cut -c 17-18)" \
+        "$(printf '%s' "$hash" | cut -c 19-20)")
+}
+
+load_modules() {
+    modprobe configfs 2>/dev/null || true
+    if ! modprobe libcomposite 2>/dev/null; then
+        log "libcomposite is not available"
+        return 1
+    fi
+    # configfs normally loads the function module when functions/ncm.usb0 is created; load it explicitly when present.
+    modprobe usb_f_ncm 2>/dev/null || true
+    if ! mountpoint -q /sys/kernel/config; then
+        mkdir -p /sys/kernel/config
+        mount -t configfs none /sys/kernel/config
+    fi
+}
+
+configure_gadget() {
+    mkdir -p "$G"
+    cd "$G" || return 1
+
+    echo 0x1d6b > idVendor      # Linux Foundation
+    echo 0x0104 > idProduct     # CDC NCM
+    mkdir -p strings/0x409 configs/c.1/strings/0x409 functions/ncm.usb0
+    echo "$SERIAL" > strings/0x409/serialnumber
+    echo ThinkSmartView > strings/0x409/manufacturer
+    echo "ThinkSmart Debian" > strings/0x409/product
+    echo "USB network" > configs/c.1/strings/0x409/configuration
+    echo 250 > configs/c.1/MaxPower
+
+    # Stable locally administered addresses, derived from this device's machine-id. They keep the host's connection
+    # profile stable without embedding one common MAC in every clean image.
+    [ ! -w functions/ncm.usb0/dev_addr ] || echo "$DEV_MAC" > functions/ncm.usb0/dev_addr
+    [ ! -w functions/ncm.usb0/host_addr ] || echo "$HOST_MAC" > functions/ncm.usb0/host_addr
+
+    [ -e configs/c.1/ncm.usb0 ] || ln -s functions/ncm.usb0 configs/c.1/ncm.usb0
+}
+
+bind_gadget() {
+    local udc current
+    if ! udc=$(first_udc); then
+        log "no USB device controller in /sys/class/udc"
+        return 2
+    fi
+    [ -w "$G/UDC" ] || { log "$G/UDC is not writable"; return 1; }
+    current=$(cat "$G/UDC" 2>/dev/null || printf '')
+    if [ "$current" != "$udc" ]; then
+        if [ -n "$current" ]; then
+            echo "" > "$G/UDC" || true
+        fi
+        echo "$udc" > "$G/UDC"
+    fi
+}
+
+configure_interface() {
+    local n
+    n=0
+    while [ ! -d "/sys/class/net/$IFACE" ] && [ "$n" -lt 30 ]; do
+        sleep 0.1
+        n=$((n + 1))
+    done
+    [ -d "/sys/class/net/$IFACE" ] || { log "$IFACE did not appear"; return 1; }
+    ip link set dev "$IFACE" up
+    # networkd owns the same static address and runs the DHCP server. This fallback makes ssh usable even if
+    # networkd fails to start.
+    ip addr replace "$DEVICE_ADDRESS" dev "$IFACE"
+}
+
+start() {
+    local active rc
+    make_identity
+    load_modules
+    active=$(cat "$G/UDC" 2>/dev/null || printf '')
+    if [ -z "$active" ]; then
+        configure_gadget
+    fi
+    bind_gadget
+    rc=$?
+    if [ "$rc" = 2 ]; then
+        return 0
+    elif [ "$rc" != 0 ]; then
+        return "$rc"
+    fi
+    configure_interface
+    log "$IFACE ready at $DEVICE_ADDRESS"
+}
+
+stop() {
+    [ -d "$G" ] || return 0
+    if [ -w "$G/UDC" ]; then
+        echo "" > "$G/UDC" 2>/dev/null || true
+    fi
+    rm -f "$G/configs/c.1/ncm.usb0"
+    rmdir "$G/configs/c.1/strings/0x409" 2>/dev/null || true
+    rmdir "$G/configs/c.1" 2>/dev/null || true
+    rmdir "$G/functions/ncm.usb0" 2>/dev/null || true
+    rmdir "$G/strings/0x409" 2>/dev/null || true
+    rmdir "$G" 2>/dev/null || true
+}
+
+case ${1:-start} in
+    start) start ;;
+    stop) stop ;;
+    *) echo "usage: $0 [start|stop]" >&2; exit 2 ;;
+esac

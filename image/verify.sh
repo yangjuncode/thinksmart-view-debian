@@ -416,13 +416,28 @@ fi
 
 echo "-- services"
 for s in NetworkManager ssh systemd-timesyncd nftables avahi-daemon msm-firmware-loader thinksmart-audio thinksmart-light \
-         thinksmart-boot-report thinksmart-boot-report-done thinksmart-zram; do
+         thinksmart-boot-report thinksmart-boot-report-done thinksmart-zram thinksmart-usbnet systemd-networkd; do
     st=$(enabled "$s"); [ "$st" = enabled ] && ok "$s: $st" || no "$s: $st"
 done
 for s in alsa-restore alsa-state; do
     st=$(enabled "$s"); [ "$st" = masked ] && ok "$s: $st" || no "$s: $st (should be masked)"
 done
 echo "  NetworkManager-wait-online: $(enabled NetworkManager-wait-online)"
+
+echo "-- USB recovery network"
+check "thinksmart-usbnet script" test -x "$V/usr/local/sbin/thinksmart-usbnet"
+check "thinksmart-usbnet script syntax" bash -n "$V/usr/local/sbin/thinksmart-usbnet"
+grep -q '^ExecStart=/usr/local/sbin/thinksmart-usbnet start$' "$V/etc/systemd/system/thinksmart-usbnet.service" \
+    && grep -q '^Before=systemd-networkd.service NetworkManager.service$' "$V/etc/systemd/system/thinksmart-usbnet.service" \
+    && ok "thinksmart-usbnet.service: NCM gadget before networkd/NetworkManager" || no "thinksmart-usbnet.service"
+N=$V/etc/systemd/network/20-usb0.network
+grep -q '^Address=172\.16\.42\.1/24$' "$N" && grep -q '^DHCPServer=yes$' "$N" \
+    && grep -q '^EmitDNS=no$' "$N" && grep -q '^EmitRouter=no$' "$N" && grep -q '^RequiredForOnline=no$' "$N" \
+    && ok "usb0 networkd: 172.16.42.1/24, DHCP server without DNS/router" || no "usb0 networkd configuration"
+grep -q '^unmanaged-devices=interface-name:usb0$' "$V/etc/NetworkManager/conf.d/thinksmart-usbnet.conf" \
+    && ok "NetworkManager leaves usb0 to networkd" || no "NetworkManager usb0 unmanaged rule"
+grep -q '^iifname "usb0" tcp dport { 22, 8080 } accept' "$V/etc/nftables.d/thinksmart-usbnet.nft" \
+    && ok "firewall: ssh and provisioning only on usb0" || no "usb0 firewall rule"
 
 echo "-- touch desktop"
 if grep -q '^desktop: labwc/rofi/waybar' "$V/etc/thinksmart-version"; then
