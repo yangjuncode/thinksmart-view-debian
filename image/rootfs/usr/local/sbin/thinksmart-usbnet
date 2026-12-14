@@ -77,7 +77,7 @@ bind_gadget() {
     local udc current
     if ! udc=$(first_udc); then
         log "no USB device controller in /sys/class/udc"
-        return 2
+        return 75
     fi
     [ -w "$G/UDC" ] || { log "$G/UDC is not writable"; return 1; }
     current=$(cat "$G/UDC" 2>/dev/null || printf '')
@@ -104,20 +104,14 @@ configure_interface() {
 }
 
 start() {
-    local active rc
+    local active
     make_identity
     load_modules
     active=$(cat "$G/UDC" 2>/dev/null || printf '')
-    if [ -z "$active" ]; then
+    if [ -z "$active" ] && [ ! -L "$G/configs/c.1/ncm.usb0" ]; then
         configure_gadget
     fi
     bind_gadget
-    rc=$?
-    if [ "$rc" = 2 ]; then
-        return 0
-    elif [ "$rc" != 0 ]; then
-        return "$rc"
-    fi
     configure_interface
     log "$IFACE ready at $DEVICE_ADDRESS"
 }

@@ -9,6 +9,8 @@ Before=systemd-networkd.service NetworkManager.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+RestartForceExitStatus=75
+RestartSec=10s
 ExecStart=/usr/local/sbin/thinksmart-usbnet start
 ExecStop=/usr/local/sbin/thinksmart-usbnet stop
 
