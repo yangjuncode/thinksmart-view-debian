@@ -42,6 +42,42 @@ Keeping `wayvnc` is a deliberate remote-administration trade-off: Debian's `libn
 libavfilter/libavcodec codec dependency chain. Removing wayvnc is the largest remaining desktop size reduction, but it
 is included because localhost VNC over ssh forwarding is useful for recovering or inspecting the touch UI remotely.
 
+## Watching and controlling the screen remotely
+
+labwc runs as root on `tty1` with `XDG_RUNTIME_DIR=/run/user/0` and `WAYLAND_DISPLAY=wayland-0`; every method below
+needs those two variables when it is invoked over ssh.
+
+**Interactive VNC**: wayvnc listens on localhost only and is reached through ssh forwarding:
+
+```sh
+ssh -fN -L 5900:127.0.0.1:5900 root@<device>
+vncviewer 127.0.0.1:5900
+```
+
+`wayvnc -r` accepts the client's pointer and keyboard, so tapping and typing in the viewer act on the device like
+local touch input. This is the way to operate the touch UI from another machine, including the rofi grid and the
+on-screen keyboard toggle.
+
+**One-shot screenshots** need no VNC client at all; `grim` captures the compositor output directly:
+
+```sh
+ssh root@<device> 'env XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-0 grim /tmp/screen.png'
+scp root@<device>:/tmp/screen.png .
+```
+
+This is the fastest way to check what is actually on the panel (stacked windows, keyboard visibility, rendering
+artifacts), scriptable and free of a running viewer.
+
+**Panel power** can be flipped remotely with `wlopm` (installed with the desktop) without rebooting or stopping the
+compositor, which is also how the blanking policy itself can be tested end to end:
+
+```sh
+ssh root@<device> 'env XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-0 wlopm --off "*"'   # blank the panel
+ssh root@<device> 'env XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-0 wlopm --on "*"'    # wake it
+```
+
+Turning the panel off this way changes only the display output: the system, ssh and all services keep running.
+
 ## Display power policy
 
 The device is an always-on appliance. The screen service **only blanks the panel**; it never suspends, powers off or
