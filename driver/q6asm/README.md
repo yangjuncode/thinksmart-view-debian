@@ -1,11 +1,13 @@
 # q6asm audio stream modules (v0.5)
 
-**Status: v0.5, tested on a device**: installed with `install-module.sh` on v0.4 (results below), then in a v0.5 image written to the device (2026-11-15: `restart-test.py --quiet` all ok). Optional: an image without these modules
+**Device results for 0001-0003 only**: installed with `install-module.sh` on v0.4 (results below), then in a v0.5 image written to the device (2026-11-15: `restart-test.py --quiet` all ok). Optional: an image without these modules
 uses the kernel package's ones, as v0.4 does.
 
 `q6asm` (the client of the DSP's audio stream manager) and `q6asm-dai` (the ALSA PCM on top of it) of the 7.1.3
-kernel, rebuilt out of tree with three patches. The rest of the audio stack (`q6core`, `q6afe`, `q6adm`, `q6routing`,
+kernel, rebuilt out of tree with six patches. The rest of the audio stack (`q6core`, `q6afe`, `q6adm`, `q6routing`,
 the machine driver, the TAS5782M driver) is the kernel package's, unchanged.
+
+The complete 0001-0006 series targets `7.1.3-msm8953`. **Device testing of 0004-0006 is pending.**
 
 ## Why
 
@@ -19,6 +21,9 @@ buffer without moving `appl_ptr`, gets nothing to the DSP at all.
 | [`0001-…-wrap-the-position-of-a-full-ring-to-0.patch`](0001-ASoC-qcom-q6asm-dai-wrap-the-position-of-a-full-ring-to-0.patch) | upstream [`222d04cf55bc`](https://git.kernel.org/torvalds/c/222d04cf55bc), the unmodified commit (`Cc: stable`, not yet in 7.1.y) | the position is reported one frame short: an underrun is never detected, drain waits for its timeout; on capture the last frame of each period is held back |
 | [`0002-…-Reset-PCM-positions-when-preparing-a-stream.patch`](0002-ASoC-qcom-q6asm-Reset-PCM-positions-when-preparing-a-stream.patch) | upstream [`54e89fab723d`](https://git.kernel.org/torvalds/c/54e89fab723d), the unmodified commit (`Cc: stable`, merged for 7.4, not yet in 7.1.y) | after a prepare ALSA restarts `appl_ptr` from 0 but `queue_ptr` keeps the old value: with 480, 2400 or 4800 frames per period nothing reaches the DSP any more (silent stall); with 960, 1440 or 1920 the driver sends hundreds of millions of bogus write commands until the transport refuses one. `dsp_buf` and `hw_ptr` also survive a re-prepare: the DSP is handed the ring from where the last run stopped (stale audio, and an out-of-bounds read if the new stream has fewer periods), the position is the previous run's until the first buffer returns (a spurious xrun); on capture up to that many stale periods |
 | [`0003-…-play-a-free-running-ring-like-a-DMA-buffer.patch`](0003-ASoC-qcom-q6asm-dai-play-a-free-running-ring-like-a-DMA-buffer.patch) | ours, not upstream | buffers are handed to the DSP only when `appl_ptr` moves; a stream with `stop_threshold` at the boundary (dmix) never moves it, so nothing is played, the position stays at 0 and dmix never ends. With 0003 such a stream is fed like a DMA ring: the whole ring at start, then one period per write done. Streams with the default `stop_threshold` are unchanged |
+| [0004](0004-ASoC-qcom-q6asm-dai-requeue-capture-reads-only-while-the-stream-is-alive.patch) | `isilweo/thinksmart-view-mainline`, `tsv-v7.1.3-r2.patch` | Capture completions can queue another read during stop. Check ALSA state under the PCM stream lock, including pause and suspend/resume. |
+| [0005](0005-ASoC-qcom-q6asm-dai-track-and-tear-down-partial-stream-setup.patch) | `isilweo/thinksmart-view-mainline`, `tsv-v7.1.3-r2.patch` | Failed prepare can leave buffers mapped, a DSP stream open or routing configured. Track each step and reuse teardown on failure, re-prepare and close. |
+| [0006](0006-ASoC-qcom-q6asm-validate-DSP-buffer-tokens-before-using-them.patch) | `isilweo/thinksmart-view-mainline`, `tsv-v7.1.3-r2.patch` | Stale read/write completions can index outside the period ring. Validate the ring and token before indexing, then check the DMA address before advancing the capture pointer. |
 
 - **0001 must not be used without 0002.** On the stock modules an underrun goes unnoticed and the stream resumes by
   itself when data comes back. With 0001 the underrun is detected, the application prepares again, and without 0002
@@ -28,8 +33,9 @@ buffer without moving `appl_ptr`, gets nothing to the DSP at all.
   independently for the Moto G10, was merged upstream as `54e89fab723d`; it replaced ours (same code, reset in a
   slightly different place: `queue_ptr` before the buffers are mapped instead of after the format block). **0003 is
   ours.**
-- The modules are built and installed **together**: 0002 changes `q6asm` and `q6asm-dai`, 0001 and 0003 change
-  `q6asm-dai`.
+- Apply 0004-0006 in order after 0003. These backports preserve the free-running dmix playback path in 0003.
+  0004 and 0005 change `q6asm-dai` capture and stream lifetime. 0006 changes completion handling in `q6asm`.
+  Build and install both modules **together**.
 
 Already in 7.1.3, so not to be backported again: `cee3e63e7106` with `048c540ee76d` (STOP and EOS do not change the
 stream state) and `4b4db09f283d` (a failed prepare keeps the audio client). Between 7.1.3 and Linus' master the only
@@ -58,7 +64,8 @@ Only the two `.c` files are copied: the headers come from the kernel tree (`ccfl
 The patches are applied with `-p5` because their paths are the kernel's (`a/sound/soc/qcom/qdsp6/…`). Without the
 kernel's `Module.symvers` modpost warns about undefined symbols and the `depends` field of `modinfo` is incomplete;
 `depmod` on the device (or in `image/build.sh`) still finds the dependencies from the symbols. The CI builds both
-modules (artifact `q6asm-7.1.3-msm8953`).
+modules (artifact `q6asm-7.1.3-msm8953`). It checks the six patch numbers, lock-protected capture requeue,
+three teardown calls and both token bounds checks in the patched sources.
 
 `image/build.sh` installs `image/parts/q6asm.ko` and `q6asm-dai.ko` over the kernel package's
 `kernel/sound/soc/qcom/qdsp6/` ones when both are there, refuses only one of them, and without them builds the image
@@ -113,6 +120,12 @@ In this order:
 7. dmix: `aplay` of 1 s through a `dmix` pcm on `hw:0,0` ends in about 1 s; two at once both end in time and are
    heard mixed. `/etc/asound.conf` does not use dmix (yet): define a `dmix` pcm to try it.
 8. To roll back: `./install-module.sh restore` and a reboot.
+
+### Pending device checks for 0004-0006
+
+With both rebuilt modules loaded, repeat full-duplex start/stop, pause/resume and interrupted capture followed
+by immediate reopen. Check that both streams keep advancing and that the kernel log shows no new DSP errors.
+The historical tests below predate these patches. They do not exercise partial setup failures or stale DSP replies.
 
 ## Results on the device (2026-11-13)
 

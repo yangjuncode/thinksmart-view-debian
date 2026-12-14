@@ -163,7 +163,13 @@ jobs:
           q=/tmp/kernel/sound/soc/qcom/qdsp6
           cp $q/q6asm.c $q/q6asm-dai.c driver/q6asm/
           (cd driver/q6asm && sha256sum --strict -c source.sha256)
-          for p in driver/q6asm/000*.patch; do patch -d driver/q6asm -p5 --fuzz=0 < "$p"; done
+          patches=(driver/q6asm/000*.patch)
+          test "${#patches[@]}" -eq 6
+          for i in "${!patches[@]}"; do
+            p=${patches[i]}
+            [[ ${p##*/} == 000$((i + 1))-*.patch ]]
+            patch -d driver/q6asm -p5 --fuzz=0 < "$p"
+          done
           $KMAKE -C /tmp/kernel -j"$(nproc)" KBUILD_MODPOST_WARN=1 M="$PWD/driver/q6asm" modules
           for m in q6asm q6asm-dai; do
             /sbin/modinfo -F vermagic driver/q6asm/$m.ko | grep -q "^$KVER SMP preempt mod_unload aarch64"
@@ -173,6 +179,11 @@ jobs:
           grep -q 'prtd->queue_ptr = 0;' driver/q6asm/q6asm-dai.c
           grep -q '% runtime->periods' driver/q6asm/q6asm-dai.c
           grep -q 'atomic_set(&ac->port\[dir\].hw_ptr, 0);' driver/q6asm/q6asm.c
+          grep -Fq 'snd_pcm_period_elapsed_under_stream_lock(substream);' driver/q6asm/q6asm-dai.c
+          grep -Fq 'q6asm_dai_requeue_read(substream->runtime)' driver/q6asm/q6asm-dai.c
+          test "$(grep -Fc 'q6asm_dai_pcm_teardown(component, substream, false);' driver/q6asm/q6asm-dai.c)" -eq 2
+          grep -Fq 'q6asm_dai_pcm_teardown(component, substream, true);' driver/q6asm/q6asm-dai.c
+          test "$(grep -Fc 'if (token >= port->num_periods)' driver/q6asm/q6asm.c)" -eq 2
       - uses: actions/upload-artifact@v7
         with:
           name: q6asm-${{ env.KVER }}
