@@ -13,7 +13,11 @@ same kernel, Mesa, audio, networking and recovery rules apply.
 - **rofi** as the application grid (`rofi -show drun`). Debian's rofi is an X11 client and uses labwc's XWayland
   support; this is intentional until a maintained Wayland rofi is packaged. The launcher theme is touch-sized.
 - **waybar** with a minimal clock/network bar, **foot** and `foot-terminfo`/`ncurses-term`, **wvkbd** as the
-  on-screen keyboard, **htop**, `wtype` and `grim`.
+  on-screen keyboard, **htop**, `wtype` and `grim`. wvkbd's layouts have no dismiss key, so the launcher's
+  keyboard entry runs `/usr/local/bin/thinksmart-keyboard`: it starts the keyboard on the first tap and toggles
+  it between shown and hidden (SIGRTMIN) on later taps, keeping exactly one instance. A copy of
+  `wvkbd.desktop` in `/usr/local/share/applications` shadows the package's own entry, which would otherwise
+  pile up one unclosable instance per tap.
 - **wayvnc** with remote cursor support (`wayvnc -r 127.0.0.1`). It listens only on localhost; use ssh forwarding,
   for example `ssh -L 5900:127.0.0.1:5900 root@<device>`, rather than exposing VNC on the LAN.
 - the Adwaita icons and the small WenQuanYi Micro Hei CJK font instead of the much larger Noto CJK package.

@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Same desktop file ID as the wvkbd package's /usr/share/applications/wvkbd.desktop: this copy in
+# /usr/local/share shadows it, so the grid shows one keyboard entry and it toggles instead of piling
+# up one instance per tap.
 [Desktop Entry]
 Type=Application
 Name=Keyboard
 Name[zh_CN]=键盘
 Comment=On-screen keyboard
 Comment[zh_CN]=屏幕键盘
-Exec=wvkbd-mobintl
+Exec=/usr/local/bin/thinksmart-keyboard
 Icon=input-keyboard
 Terminal=false
 Categories=Utility;Accessibility;

@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Toggle the on-screen keyboard as a singleton. wvkbd has no dismiss key in its layouts, and launching
+# it plainly from the rofi grid piles up one instance per tap with no way to close any of them. Instead:
+# no instance starts one visible, a running instance is flipped between shown and hidden with SIGRTMIN
+# (wvkbd hides or shows its layer surface on that signal), and duplicates left over from before this
+# fix are reaped so one instance remains.
+set -u
+pids=$(pidof wvkbd-mobintl 2>/dev/null || true)
+if [ -z "$pids" ]; then
+    setsid wvkbd-mobintl >/dev/null 2>&1 </dev/null &
+    exit 0
+fi
+keep=
+for pid in $pids; do
+    if [ -z "$keep" ]; then
+        keep=$pid
+    else
+        kill "$pid" 2>/dev/null
+    fi
+done
+kill -RTMIN "$keep"

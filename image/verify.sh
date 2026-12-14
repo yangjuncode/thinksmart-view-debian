@@ -507,11 +507,15 @@ PYXML
     check "waybar config" test -s "$V/root/.config/waybar/config"
     check "waybar style" test -s "$V/root/.config/waybar/style.css"
     check "labwc touch theme" test -s "$V/root/.themes/ts/openbox-3/themerc"
-    for f in thinksmart-settings.desktop thinksmart-htop.desktop thinksmart-keyboard.desktop thinksmart-vim.desktop thinksmart-network.desktop; do
+    for f in thinksmart-settings.desktop thinksmart-htop.desktop wvkbd.desktop thinksmart-vim.desktop thinksmart-network.desktop; do
         check "application launcher $f" test -s "$V/usr/local/share/applications/$f"
     done
     grep -q '^Exec=/usr/local/bin/thinksmart-settings --wifi$' "$V/usr/local/share/applications/thinksmart-network.desktop" \
         && ok "network launcher opens the GTK settings Wi-Fi page" || no "thinksmart-network.desktop does not open thinksmart-settings --wifi"
+    grep -q '^Exec=/usr/local/bin/thinksmart-keyboard$' "$V/usr/local/share/applications/wvkbd.desktop" \
+        && test -x "$V/usr/local/bin/thinksmart-keyboard" \
+        && grep -q 'kill -RTMIN' "$V/usr/local/bin/thinksmart-keyboard" \
+        && ok "keyboard launcher shadows wvkbd.desktop and toggles one instance" || no "thinksmart-keyboard toggle"
     grep -a -q 'Start USB setup server' "$V/usr/local/bin/thinksmart-settings" \
         && grep -a -q 'No USB host connected.' "$V/usr/local/bin/thinksmart-settings" \
         && ok "GTK settings contains the USB setup control page" || no "GTK settings USB setup control page"
