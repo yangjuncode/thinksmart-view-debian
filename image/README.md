@@ -82,6 +82,7 @@ stops it manually and disables the control when no USB host is connected; the se
 The page can scan/connect Wi-Fi, set the root password and replace `/root/.ssh/authorized_keys` with validated public
 keys. First-time setup is unauthenticated only when the server starts on a device that has neither a root password
 nor a completion marker. A root password is required to finish setup and is then required to sign in to the page.
+Completing initial setup stops the server; it can be started again later from Settings.
 Passwords go to `chpasswd` or `nmcli` as direct subprocess input/arguments, never through a shell, and are not logged.
 
 ## Touch desktop

@@ -32,10 +32,14 @@ MAX_BODY = 96 * 1024
 MAX_KEY_TEXT = 64 * 1024
 MAX_KEYS = 32
 SESSION_MAX_AGE = 60 * 60
+LOGIN_WINDOW = 60.0
+LOGIN_MAX_ATTEMPTS = 5
 
 csrf_token = secrets.token_urlsafe(32)
 sessions = {}
 sessions_lock = threading.Lock()
+login_attempts = {}
+login_attempts_lock = threading.Lock()
 crypt_lock = threading.Lock()
 scan_cache = []
 scan_cache_time = 0.0
@@ -365,6 +369,26 @@ def clear_sessions():
         sessions.clear()
 
 
+def login_rate_limited(client_address):
+    now = time.monotonic()
+    with login_attempts_lock:
+        attempts = [when for when in login_attempts.get(client_address, []) if now - when < LOGIN_WINDOW]
+        if len(attempts) >= LOGIN_MAX_ATTEMPTS:
+            login_attempts[client_address] = attempts
+            return True
+        attempts.append(now)
+        login_attempts[client_address] = attempts
+    return False
+
+
+def stop_server_soon(server):
+    def stop():
+        time.sleep(0.8)
+        server.shutdown()
+
+    threading.Thread(target=stop, daemon=True).start()
+
+
 def csrf_input():
     return f'<input type="hidden" name="csrf" value="{esc(csrf_token)}">'
 
@@ -538,6 +562,10 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "ThinkSmartUSBSetup/1.0"
     protocol_version = "HTTP/1.1"
 
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(15)
+
     def log_message(self, _format, *_args):
         # Never echo request data into the journal. The interesting lifecycle events are logged by systemd.
         return
@@ -661,6 +689,9 @@ class Handler(BaseHTTPRequestHandler):
         if initial_open_mode and not setup_done():
             self.redirect("/")
             return
+        if login_rate_limited(self.client_address[0]):
+            self.send_html(login_page("Too many sign-in attempts. Wait a minute and try again."), status=429)
+            return
         time.sleep(0.5)
         if verify_root_password(form.get("password", "")):
             token = make_session()
@@ -689,7 +720,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         initial_open_mode = False
         clear_sessions()
-        self.send_html(main_page(message="Initial setup is complete. Future access to this page requires the root password."))
+        self.send_html(page_shell("ThinkSmart USB setup complete", """
+<h1>Initial setup complete</h1>
+<p class="ok">The root password and any submitted settings were saved. This USB setup server is stopping now.</p>
+<p>Future access from <strong>Settings → USB</strong> requires the root password. ssh password authentication remains disabled.</p>
+"""))
+        stop_server_soon(self.server)
 
 
 def usb_monitor(server):

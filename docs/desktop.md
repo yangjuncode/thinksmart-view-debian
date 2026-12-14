@@ -128,8 +128,9 @@ is running; without a USB host the controls are disabled. **Start USB setup serv
 the HTTP server is not enabled at boot and does not appear merely because a cable is inserted. It binds only
 `172.16.42.1:8080` on the point-to-point USB link, exits when USB disconnects, and can be stopped from the same page.
 On a clean device the first setup page is open so Wi-Fi, the root password and ssh keys can be installed. Setting a
-root password is required before completion; afterwards the browser page requires that root password even though ssh
-password authentication remains disabled. `thinksmart-settings --usb` opens directly on the USB page.
+root password is required before completion. Completion stops the HTTP server; when it is started again later the
+browser page requires that root password even though ssh password authentication remains disabled.
+`thinksmart-settings --usb` opens directly on the USB page.
 
 ## Building
 

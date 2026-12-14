@@ -192,8 +192,8 @@ With the default clean image, use the direct USB setup instead:
 3. the computer receives a point-to-point address automatically; open `http://172.16.42.1:8080`;
 4. scan/connect Wi-Fi, set the root password and install one or more ssh public keys. The first setup is open only
    because no root password exists yet; setting that password is required before completion;
-5. choose **Complete initial setup**. Later uses of the same USB page require the root password. The server listens
-   only on `172.16.42.1` while started from Settings and exits when USB is disconnected.
+5. choose **Complete initial setup**. The setup server stops; later uses of the same USB page require the root password.
+   The server listens only on `172.16.42.1` while started from Settings and exits when USB is disconnected.
 
 ssh always uses keys only; setting the root password does not enable ssh password login.
 
