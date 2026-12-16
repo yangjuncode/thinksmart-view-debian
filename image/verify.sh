@@ -253,6 +253,18 @@ else
     grep -q 'qcom,q6asm-dais' "$MD/modules.alias" && ok "modules.alias: qcom,q6asm-dais" || no "modules.alias without qcom,q6asm-dais"
 fi
 
+if grep -qxF 'audio: shared playback (dmix)' "$V/etc/thinksmart-version"; then
+    if [ "$rebuilt" = 2 ] && grep -q 'pcm "ts_shared"' "$V/etc/asound.conf" &&
+        grep -q '^pcm.ts_shared {' "$V/etc/asound.conf" && grep -q 'type dmix' "$V/etc/asound.conf" &&
+        grep -q 'capture.pcm "plughw:0,1"' "$V/etc/asound.conf"; then
+        ok "shared playback with rebuilt q6asm and direct microphone capture"
+    else
+        no "shared playback requires dmix routing and rebuilt q6asm"
+    fi
+elif grep -q 'type dmix' "$V/etc/asound.conf"; then
+    no "unexpected shared playback without image marker"
+fi
+
 # digital microphone codec and baseline DTB (driver/msm8916-wcd-digital): patched together or not at all. The
 # codec module path exists in every image; the DT property string is what distinguishes the rebuilt one.
 CODEC=$MD/kernel/sound/soc/codecs/snd-soc-msm8916-digital.ko
@@ -398,11 +410,13 @@ else
     [ -z "$pkgs" ] && ok "web layer off: no WPE WebKit or bubblewrap" || no "web layer off but installed: $pkgs"
 fi
 
+MOBILE=0
+if grep -q '^desktop: labwc/mobile ' "$V/etc/thinksmart-version"; then MOBILE=1; fi
 echo "-- AirPlay runtime"
 if grep -q '^AirPlay runtime: GStreamer' "$V/etc/thinksmart-version"; then
     AIRPLAY=1
     for p in gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav libgstreamer-plugins-bad1.0-0 \
-             gstreamer1.0-plugins-bad-airplay libplist-2.0-4 libavahi-compat-libdnssd1; do
+             libplist-2.0-4 libavahi-compat-libdnssd1; do
         if installed $p; then ok "$p $(dpkgq -W -f='${Version}' $p)"; else no "$p not installed"; fi
     done
     # the elements UxPlay's pipelines use: appsrc, h264parse, unixfdsink, v4l2h264dec (venus), capssetter,
@@ -411,11 +425,13 @@ if grep -q '^AirPlay runtime: GStreamer' "$V/etc/thinksmart-version"; then
              libgstaudioconvert.so libgstaudioresample.so libgstcoreelements.so; do
         check "GStreamer plugin $f" test -e "$V/usr/lib/aarch64-linux-gnu/gstreamer-1.0/$f"
     done
-    ! installed gstreamer1.0-plugins-bad && ok "not the whole gstreamer1.0-plugins-bad (GTK, onnxruntime, ...)" \
-        || no "gstreamer1.0-plugins-bad installed"
+    if [ "$MOBILE" = 0 ]; then
+        check "AirPlay subset" installed gstreamer1.0-plugins-bad-airplay
+        if installed gstreamer1.0-plugins-bad; then no "gstreamer1.0-plugins-bad installed"; fi
+    fi
 else
     AIRPLAY=0
-    if [ "$WEB" = 0 ] && [ "$CAMERA" = 0 ]; then
+    if [ "$WEB" = 0 ] && [ "$CAMERA" = 0 ] && [ "$MOBILE" = 0 ]; then
         pkgs=$(dpkgq -W -f='${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" {print $2}' | grep -E '^libgstreamer')
         [ -z "$pkgs" ] && ok "web layer, AirPlay runtime and camera off: no GStreamer" || no "GStreamer installed: $pkgs"
     fi
@@ -458,13 +474,50 @@ grep -q '^ExecStart=/usr/local/sbin/thinksmart-usbsetup$' "$V/etc/systemd/system
     && ok "thinksmart-usbsetup.service: manual USB-only server, not enabled at boot" || no "thinksmart-usbsetup.service"
 
 echo "-- touch desktop"
-if grep -q '^desktop: labwc/rofi/waybar' "$V/etc/thinksmart-version"; then
+if grep -Eq '^desktop: labwc/(rofi/waybar|mobile)'  "$V/etc/thinksmart-version"; then
     DESKTOP=1
-    for p in labwc rofi waybar wvkbd foot foot-terminfo ncurses-term htop wayvnc xwayland adwaita-icon-theme \
+    if grep -q '^desktop: labwc/mobile ' "$V/etc/thinksmart-version"; then
+        ui_packages="libgtk4-layer-shell0 dbus-user-session libgtk-3-0t64 wlr-randr
+            gstreamer1.0-tools gstreamer1.0-gtk4 gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+            gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-alsa"
+        ui_bins="/usr/local/bin/thinksmart-shell"
+        compositor=/usr/bin/labwc
+        startup='^systemctl --user restart thinksmart-shell.service'
+        for p in rofi waybar; do
+            if installed "$p" || [ -e "$V/usr/bin/$p" ] || [ -e "$V/usr/local/bin/$p" ]; then
+                no "mobile desktop includes $p"
+            else
+                ok "mobile desktop without $p"
+            fi
+        done
+        if grep -Ev '^[[:space:]]*#' "$V/root/.config/labwc/autostart" | grep -Eq 'waybar|rofi|thinksmart-launcher-watchdog'; then
+            no "classic UI in mobile autostart"
+        fi
+        shell_unit=$V/etc/systemd/user/thinksmart-shell.service
+        check "persistent Shell failures trigger recovery" grep -Fxq 'OnFailure=thinksmart-rescue.service' "$shell_unit"
+        check "Shell restarts leave applications running" grep -Fxq 'KillMode=process' "$shell_unit"
+        check "mobile recovery can launch foot" grep -Eq '^ExecStart=.*exec foot([; ]|$)' "$V/etc/systemd/user/thinksmart-rescue.service"
+        check "mobile Home opens the app grid" grep -Fq '/usr/local/bin/thinksmart-shell show-apps' "$V/usr/local/sbin/thinksmart-home.sh"
+        for p in libgtk-3-0t64 libgtk-3-common; do
+            if installed "$p"; then ok "$p retained for GStreamer video"; else no "$p missing for GStreamer video"; fi
+        done
+        for unit in thinksmart-shell thinksmart-rescue; do
+            check "$unit" test -s "$V/etc/systemd/user/$unit.service"
+        done
+        check "normal windows undecorated" grep -q 'type="normal" serverDecoration="no"' "$V/root/.config/labwc/rc.xml"
+        check "browser Back passes through labwc" grep -Fq '<keybind key="A-Left"/>' "$V/root/.config/labwc/rc.xml"
+        check "touch follows DSI rotation" grep -q '<touch mapToOutput="DSI-1"' "$V/root/.config/labwc/rc.xml"
+    else
+        ui_packages="rofi waybar"
+        ui_bins="/usr/bin/rofi /usr/bin/waybar"
+        compositor='/usr/bin/dbus-run-session -- /usr/bin/labwc'
+        startup='^/usr/local/sbin/thinksmart-launcher-watchdog'
+    fi
+    for p in labwc $ui_packages wvkbd foot foot-terminfo ncurses-term htop wayvnc xwayland adwaita-icon-theme \
              fonts-wqy-microhei libgtk-4-1; do
         if installed "$p"; then ok "$p $(dpkgq -W -f='${Version}' "$p")"; else no "$p not installed"; fi
     done
-    for f in /usr/bin/labwc /usr/bin/rofi /usr/bin/waybar /usr/bin/foot /usr/bin/htop /usr/bin/wayvnc \
+    for f in /usr/bin/labwc $ui_bins /usr/local/sbin/thinksmart-home.sh /usr/bin/foot /usr/bin/htop /usr/bin/wayvnc \
              /usr/bin/wvkbd-mobintl /usr/bin/wtype /usr/bin/grim \
              /usr/local/sbin/thinksmart-launcher-watchdog /usr/local/sbin/thinksmart-screen /usr/local/bin/thinksmart-settings; do
         check "desktop executable $f" test -x "$V$f"
@@ -476,10 +529,10 @@ if grep -q '^desktop: labwc/rofi/waybar' "$V/etc/thinksmart-version"; then
     [ "$(readlink "$V/etc/systemd/system/default.target")" = /usr/lib/systemd/system/graphical.target ] \
         && ok "default target graphical" || no "default target is not graphical"
     st=$(enabled getty@tty1); [ "$st" = masked ] && ok "getty@tty1: masked (labwc owns tty1)" || no "getty@tty1: $st (should be masked)"
-    grep -q '^ExecStart=/usr/bin/dbus-run-session -- /usr/bin/labwc$' "$V/etc/systemd/system/thinksmart-labwc.service" \
+    grep -Fxq "ExecStart=$compositor" "$V/etc/systemd/system/thinksmart-labwc.service" \
         && grep -q '^EnvironmentFile=-/etc/default/locale$' "$V/etc/systemd/system/thinksmart-labwc.service" \
         && grep -q '^Restart=always$' "$V/etc/systemd/system/thinksmart-labwc.service" \
-        && ok "thinksmart-labwc.service: labwc on tty1 with a private session bus, restarted" || no "thinksmart-labwc.service"
+        && ok "thinksmart-labwc.service: labwc on tty1, restarted" || no "thinksmart-labwc.service"
     grep -q '^ExecStart=/usr/local/sbin/thinksmart-screen$' "$V/etc/systemd/system/thinksmart-screen.service" \
         && grep -q '^Restart=on-failure$' "$V/etc/systemd/system/thinksmart-screen.service" \
         && ok "thinksmart-screen.service: display-only daemon, restarted on failure" || no "thinksmart-screen.service"
@@ -496,9 +549,10 @@ PYXML
     [ $? = 0 ] && ok "labwc rc.xml: windows maximized, default volume-key bindings explicitly cleared" \
         || no "labwc rc.xml: missing maximize rule or empty volume-key bindings"
     AS=$V/root/.config/labwc/autostart
-    test -x "$AS" && grep -q '^wayvnc -r 127\.0\.0\.1' "$AS" && grep -q '^/usr/local/sbin/thinksmart-launcher-watchdog' "$AS" \
-        && ok "labwc autostart: waybar, wayvnc remote cursor on localhost, launcher watchdog" || no "labwc autostart"
+    test -x "$AS" && grep -q '^wayvnc -r 127\.0\.0\.1' "$AS" && grep -q "$startup" "$AS" \
+        && ok "labwc autostart: selected shell and local WayVNC" || no "labwc autostart"
     SC=$V/etc/thinksmart/screen.conf
+    check "proximity wake enabled by default" grep -qx 'proximity_enabled=1' "$SC"
     grep -q '^idle_timeout_ms=120000$' "$SC" && grep -q '^blank_mode=dpms$' "$SC" \
         && grep -q '^proximity_enter_raw=55$' "$SC" && grep -q '^proximity_exit_raw=42$' "$SC" \
         && grep -q '^volume_both_action=home$' "$SC" && ! grep -qE '^volume_(up|down)_action=(brightness|command:.*amixer)' "$SC" \
@@ -514,7 +568,7 @@ PYXML
         && ok "network launcher opens the GTK settings Wi-Fi page" || no "thinksmart-network.desktop does not open thinksmart-settings --wifi"
     grep -q '^Exec=/usr/local/bin/thinksmart-keyboard$' "$V/usr/local/share/applications/wvkbd.desktop" \
         && test -x "$V/usr/local/bin/thinksmart-keyboard" \
-        && grep -q 'kill -RTMIN' "$V/usr/local/bin/thinksmart-keyboard" \
+        && grep -q 'kill -USR1' "$V/usr/local/bin/thinksmart-keyboard" \
         && ok "keyboard launcher shadows wvkbd.desktop and toggles one instance" || no "thinksmart-keyboard toggle"
     grep -a -q 'Start USB setup server' "$V/usr/local/bin/thinksmart-settings" \
         && grep -a -q 'No USB host connected.' "$V/usr/local/bin/thinksmart-settings" \
@@ -639,13 +693,47 @@ else
     no "EGL: Mesa vendor not loaded"; echo "$out" | head -3 | sed 's/^/        /'
 fi
 echo "$out" | grep -q '^gbm ok$' && ok "GLESv2, GBM and its backend dri_gbm.so load" || no "GBM or GLESv2 do not load"
+if grep -qxF 'video: Venus playback overlay' "$V/etc/thinksmart-version"; then
+    if [ "$MOBILE" = 1 ] && [ -s "$MD/kernel/drivers/media/platform/qcom/venus/venus-dec.ko" ] &&
+        grep -q '^updates/venus-dec.ko:.*venus-core.ko' "$MD/modules.dep" &&
+        inside /usr/sbin/modinfo -k "$KVER" -n venus_dec | grep -q '/updates/venus-dec.ko$'; then
+        ok "Venus playback module selected and packaged decoder retained"
+    else
+        no "Venus playback module selection"
+    fi
+    if inside GST_REGISTRY_FORK=no /usr/local/bin/thinksmart-venus gst-inspect-1.0 video4linux2 > "$V/tmp/venus.txt" 2>&1 &&
+        grep -q 'Filename .*thinksmart-venus/plugins/libgstvideo4linux2.so' "$V/tmp/venus.txt" &&
+        inside GST_REGISTRY_FORK=no /usr/local/bin/thinksmart-venus gst-inspect-1.0 h264parse >/dev/null 2>&1; then
+        ok "Venus private plugin and H264 parser load"
+    else
+        no "Venus private GStreamer runtime"
+        head -8 "$V/tmp/venus.txt"
+    fi
+elif [ -e "$MD/updates/venus-dec.ko" ] || [ -e "$V/usr/local/bin/thinksmart-venus" ]; then
+    no "Venus overlay without version marker"
+fi
 out=$(inside /usr/local/sbin/thinksmart-usbsetup --self-test 2>&1)
 echo "$out" | grep -q '^self-test ok$' && ok "thinksmart-usbsetup --self-test runs through qemu" \
     || { no "thinksmart-usbsetup --self-test"; echo "$out" | head -3 | sed 's/^/        /'; }
 if [ "$DESKTOP" = 1 ]; then
-    out=$(inside /usr/local/sbin/thinksmart-screen --list 2>&1)
-    echo "$out" | grep -q '^volume_both_action=home$' && echo "$out" | grep -q '^blank_mode=dpms$' \
-        && ok "thinksmart-screen --list runs through qemu" || { no "thinksmart-screen --list"; echo "$out" | head -3 | sed 's/^/        /'; }
+    if out=$(inside /usr/local/sbin/thinksmart-screen --list 2>&1); then
+        # Validate effective values too. A later override can disable blanking.
+        for setting in idle_timeout_ms=120000 proximity_enabled=1 proximity_enter_raw=55                        proximity_exit_raw=42 blank_mode=dpms volume_both_action=home; do
+            grep -Fxq "$setting" <<<"$out" && ok "thinksmart-screen $setting" || no "thinksmart-screen expected $setting"
+        done
+    else
+        no "thinksmart-screen --list"
+    fi
+    if [ -x "$V/usr/local/bin/thinksmart-shell" ]; then
+        check "mobile shell runtime" inside /usr/local/bin/thinksmart-shell --help
+        for element in gtk4paintablesink h264parse qtdemux playbin3 avdec_h264 alsasink video4linux2; do
+            if inside GST_REGISTRY=/tmp/gst-registry.bin GST_REGISTRY_FORK=no /usr/bin/gst-inspect-1.0 "$element" >/dev/null 2>&1; then
+                ok "mobile media: $element loads"
+            else
+                no "mobile media: $element failed to load"
+            fi
+        done
+    fi
     inside /usr/local/sbin/thinksmart-launcher-watchdog --help >/dev/null 2>&1 \
         && ok "thinksmart-launcher-watchdog --help runs through qemu" || no "thinksmart-launcher-watchdog --help"
     inside /usr/local/bin/thinksmart-settings --help >/dev/null 2>&1 \

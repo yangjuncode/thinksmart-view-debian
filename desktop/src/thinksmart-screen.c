@@ -19,6 +19,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/file.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -26,6 +27,7 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "proximity.h"
 #include "ext-idle-notify-v1.h"
 #include "wlr-output-power-management-unstable-v1.h"
 
@@ -37,7 +39,7 @@
 #define BACKLIGHT_DIR "/sys/class/backlight/backlight"
 #define BACKLIGHT_PATH BACKLIGHT_DIR "/brightness"
 #define BACKLIGHT_MAX_PATH BACKLIGHT_DIR "/max_brightness"
-#define LAUNCHER_CLOSE "/usr/local/sbin/thinksmart-launcher-watchdog"
+#define HOME_ACTION "/usr/local/sbin/thinksmart-home.sh"
 #define SETTINGS_APP "/usr/local/bin/thinksmart-settings"
 
 #define MAX_INPUT_DEVICES 32
@@ -70,6 +72,7 @@ struct output_power {
     struct zwlr_output_power_v1 *power;
     bool failed;
     int mode;
+    int32_t transform;
 };
 
 struct input_device {
@@ -93,6 +96,7 @@ struct state {
     struct wl_list outputs;
 
     bool input_idle;
+    bool idle_timeout_pending;
     long long last_input_activity_ms;
     long long last_presence_ms;
 
@@ -515,7 +519,7 @@ static int brightness_percent_to_hw(int percent)
 
 static void apply_brightness(struct state *state)
 {
-    if (state->blanked && state->blank_method == 2) {
+    if (state->blanked) {
         state->brightness_update_pending = true;
         return;
     }
@@ -582,6 +586,7 @@ static void sync_output_power_state(struct state *state)
         state->blanked = false;
         state->blank_method = 0;
         state->brightness_update_pending = false;
+        state->last_input_activity_ms = now_ms();
         apply_brightness(state);
     }
 }
@@ -631,6 +636,30 @@ static void output_power_create(struct state *state, struct output_power *output
         zwlr_output_power_v1_add_listener(output->power, &power_listener, output);
 }
 
+// wl_output v1 reports the initial transform and subsequent orientation changes.
+static void output_geometry(void *data, struct wl_output *wl, int32_t x, int32_t y,
+                            int32_t width, int32_t height, int32_t subpixel,
+                            const char *make, const char *model, int32_t transform)
+{
+    struct output_power *output = data;
+    (void)wl; (void)x; (void)y; (void)width; (void)height;
+    (void)subpixel; (void)make; (void)model;
+    if (output->transform >= 0 && output->transform != transform && !output->state->blanked)
+        output->state->last_input_activity_ms = now_ms();
+    output->transform = transform;
+}
+
+static void output_mode(void *data, struct wl_output *wl, uint32_t flags,
+                        int32_t width, int32_t height, int32_t refresh)
+{
+    (void)data; (void)wl; (void)flags; (void)width; (void)height; (void)refresh;
+}
+
+static const struct wl_output_listener output_listener = {
+    .geometry = output_geometry,
+    .mode = output_mode,
+};
+
 static void registry_global(void *data, struct wl_registry *registry, uint32_t name, const char *interface, uint32_t version)
 {
     struct state *state = data;
@@ -642,6 +671,8 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
         output->registry_name = name;
         output->mode = ZWLR_OUTPUT_POWER_V1_MODE_ON;
         output->output = wl_registry_bind(registry, name, &wl_output_interface, version < 1 ? version : 1);
+        output->transform = -1;
+        wl_output_add_listener(output->output, &output_listener, output);
         wl_list_insert(&state->outputs, &output->link);
         output_power_create(state, output);
     } else if (!strcmp(interface, zwlr_output_power_manager_v1_interface.name)) {
@@ -679,7 +710,7 @@ static void idle_idled(void *data, struct ext_idle_notification_v1 *notification
     (void)notification;
     struct state *state = data;
     state->input_idle = true;
-    state->last_input_activity_ms = now_ms() - state->config.idle_timeout_ms;
+    /* An idle notification can arrive after a proximity wake. Never backdate activity. */
 }
 
 static void idle_resumed(void *data, struct ext_idle_notification_v1 *notification)
@@ -688,8 +719,13 @@ static void idle_resumed(void *data, struct ext_idle_notification_v1 *notificati
     struct state *state = data;
     state->input_idle = false;
     state->last_input_activity_ms = now_ms();
-    if (state->blanked)
+    if (state->blanked) {
+        state->volume_ignore_until_ms = now_ms() + 600;
+        state->key_up_pressed = false;
+        state->key_down_pressed = false;
+        state->key_combo_triggered = false;
         screen_wake(state, false);
+    }
 }
 
 static const struct ext_idle_notification_v1_listener idle_listener = {
@@ -821,6 +857,7 @@ static void child_environment(void)
 {
     int fd;
     setsid();
+    signal(SIGCHLD, SIG_DFL);
     setenv("XDG_RUNTIME_DIR", "/run/user/0", 1);
     setenv("WAYLAND_DISPLAY", "wayland-0", 1);
     setenv("DISPLAY", ":0", 0);
@@ -872,7 +909,7 @@ static void run_action(struct state *state, const char *action)
     if (!action || !strcmp(action, "none") || !*action)
         return;
     if (!strcmp(action, "home")) {
-        char *argv[] = { (char *)LAUNCHER_CLOSE, (char *)"--close-all", NULL };
+        char *argv[] = { (char *)HOME_ACTION, NULL };
         spawn_program(argv);
     } else if (!strcmp(action, "settings")) {
         char *argv[] = { (char *)SETTINGS_APP, NULL };
@@ -893,7 +930,6 @@ static bool note_input_activity(struct state *state)
     long long now = now_ms();
     bool woke = state->blanked;
     state->last_input_activity_ms = now;
-    state->input_idle = false;
     if (state->blanked)
         screen_wake(state, false);
     return woke;
@@ -1030,6 +1066,20 @@ static bool process_input_device(struct state *state, struct input_device *devic
             struct input_event *event = &events[i];
             if (event->type == EV_SYN)
                 continue;
+            bool volume_key = event->type == EV_KEY &&
+                              (event->code == KEY_VOLUMEUP || event->code == KEY_VOLUMEDOWN);
+            /* Releases complete a volume-key chord, but cannot wake a screen that the chord just blanked. */
+            if (volume_key && event->value != 1 && state->blanked) {
+                if (!event->value) {
+                    if (event->code == KEY_VOLUMEUP)
+                        state->key_up_pressed = false;
+                    else
+                        state->key_down_pressed = false;
+                    if (!state->key_up_pressed && !state->key_down_pressed)
+                        state->key_combo_triggered = false;
+                }
+                continue;
+            }
             /* A volume-key press that only wakes a blank screen is not also interpreted as its programmable
                action. Touch events are not grabbed here; the compositor decides whether to pass them through. */
             if (note_input_activity(state)) {
@@ -1039,7 +1089,6 @@ static bool process_input_device(struct state *state, struct input_device *devic
                 state->key_combo_triggered = false;
                 continue;
             }
-            bool volume_key = event->type == EV_KEY && (event->code == KEY_VOLUMEUP || event->code == KEY_VOLUMEDOWN);
             if (!volume_key || now_ms() >= state->volume_ignore_until_ms) {
                 if (event->type == EV_KEY && event->code == KEY_VOLUMEUP && device->volume_up)
                     volume_key_event(state, KEY_VOLUMEUP, event->value);
@@ -1089,8 +1138,17 @@ static void poll_proximity(struct state *state, long long now)
     }
     if (snprintf(path, sizeof(path), "%s/in_proximity_raw", state->proximity_dir) >= (int)sizeof(path))
         return;
-    if (!read_int_file(path, &raw))
+    char text[64];
+    FILE *file = fopen(path, "re");
+    bool valid = file && fgets(text, sizeof(text), file) && proximity_counts(text, &raw);
+    if (file)
+        fclose(file);
+    if (!valid) {
+        state->proximity_dir[0] = 0;
+        state->proximity_present = false;
+        state->proximity_enter_streak = state->proximity_exit_streak = 0;
         return;
+    }
 
     if (raw >= state->config.proximity_enter_raw) {
         state->proximity_enter_streak++;
@@ -1122,10 +1180,16 @@ static long long last_activity_ms(struct state *state)
     return activity;
 }
 
+static bool can_blank(const struct state *state)
+{
+    return !state->blanked && state->config.idle_timeout_ms > 0 &&
+           (!state->idle_notification || state->input_idle);
+}
+
 static void check_screen_timeout(struct state *state, long long now)
 {
     long long activity;
-    if (state->blanked || state->config.idle_timeout_ms <= 0)
+    if (!can_blank(state))
         return;
     activity = last_activity_ms(state);
     if (now - activity >= state->config.idle_timeout_ms)
@@ -1145,7 +1209,7 @@ static int compute_timeout_ms(struct state *state, long long now)
     long long remaining;
     if (state->config.proximity_enabled)
         update_deadline(&deadline, state->next_proximity_ms);
-    if (!state->blanked && state->config.idle_timeout_ms > 0) {
+    if (can_blank(state)) {
         blank_at = last_activity_ms(state) + state->config.idle_timeout_ms;
         update_deadline(&deadline, blank_at);
     }
@@ -1170,13 +1234,24 @@ static void process_timers(struct state *state)
         poll_proximity(state, now);
         state->next_proximity_ms = now + (state->blanked ? PROXIMITY_OFF_MS : PROXIMITY_ON_MS);
     }
-    if (!state->config.proximity_enabled)
+    if (!state->config.proximity_enabled) {
         state->last_presence_ms = 0;
+        state->proximity_present = false;
+        state->proximity_enter_streak = state->proximity_exit_streak = 0;
+    }
     if (state->brightness_save_at_ms && now >= state->brightness_save_at_ms) {
         char value[16];
         state->brightness_save_at_ms = 0;
         snprintf(value, sizeof(value), "%d", state->config.brightness_percent);
         write_config_pair("brightness_percent", value, false);
+    }
+    // Replacing an idled Wayland notification loses its next resumed event.
+    // Keep the wake path armed until an input or proximity wake has completed.
+    if (state->idle_timeout_pending && !state->blanked) {
+        state->idle_timeout_pending = false;
+        state->input_idle = false;
+        state->last_input_activity_ms = now_ms();
+        recreate_idle_notification(state);
     }
     check_screen_timeout(state, now);
 }
@@ -1186,7 +1261,7 @@ static void reload_config(struct state *state)
     struct config old = state->config;
     config_load(&state->config, CONFIG_PATH);
     if (old.idle_timeout_ms != state->config.idle_timeout_ms)
-        recreate_idle_notification(state);
+        state->idle_timeout_pending = true;
     if (old.brightness_percent != state->config.brightness_percent)
         apply_brightness(state);
     state->next_proximity_ms = 0;
@@ -1229,11 +1304,11 @@ static int write_pid_file(void)
     return len > 0 ? 0 : -1;
 }
 
-static int event_loop(struct state *state)
+static int event_loop(struct state *state, int hotplug)
 {
     int wlfd = wl_display_get_fd(state->display);
     while (!quit_pending) {
-        struct pollfd fds[1 + MAX_INPUT_DEVICES];
+        struct pollfd fds[2 + MAX_INPUT_DEVICES];
         int timeout;
         int result;
 
@@ -1252,9 +1327,11 @@ static int event_loop(struct state *state)
         for (int i = 0; i < state->input_count; i++) {
             fds[1 + i] = (struct pollfd){ .fd = state->inputs[i].fd, .events = POLLIN };
         }
+        int watch_index = 1 + state->input_count;
+        fds[watch_index] = (struct pollfd){ .fd = hotplug, .events = POLLIN };
         timeout = compute_timeout_ms(state, now_ms());
         do {
-            result = poll(fds, (nfds_t)(1 + state->input_count), timeout);
+            result = poll(fds, (nfds_t)(watch_index + 1), timeout);
         } while (result < 0 && errno == EINTR && !reload_pending && !quit_pending);
 
         if (result < 0 && errno != EINTR) {
@@ -1276,6 +1353,11 @@ static int event_loop(struct state *state)
 
         if (result > 0)
             dispatch_inputs(state, fds + 1);
+        if (result > 0 && (fds[watch_index].revents & POLLIN)) {
+            char changes[4096];
+            if (read(hotplug, changes, sizeof(changes)) > 0)
+                state->next_input_scan_ms = 0;
+        }
         if (reload_pending) {
             reload_pending = 0;
             reload_config(state);
@@ -1369,11 +1451,23 @@ int main(int argc, char **argv)
         return 0;
     write_pid_file();
     signal(SIGCHLD, SIG_IGN);
-    signal(SIGHUP, sighup_handler);
+    // Under _POSIX_C_SOURCE, signal() can reset the handler after the first configuration change.
+    struct sigaction reload = { .sa_handler = sighup_handler };
+    sigemptyset(&reload.sa_mask);
+    if (sigaction(SIGHUP, &reload, NULL) < 0) {
+        perror("sigaction SIGHUP");
+        return 1;
+    }
     signal(SIGTERM, sigterm_handler);
     signal(SIGINT, sigterm_handler);
 
     config_load(&state.config, CONFIG_PATH);
+    // A newly attached touchscreen can send its first tap before the periodic rescan.
+    int hotplug = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (hotplug >= 0 && inotify_add_watch(hotplug, "/dev/input", IN_CREATE | IN_MOVED_TO | IN_ATTRIB) < 0) {
+        close(hotplug);
+        hotplug = -1;
+    }
     scan_input_devices(&state);
     if (connect_wayland(&state, display_name) < 0) {
         fprintf(stderr, "thinksmart-screen: cannot connect to Wayland display %s\n", display_name);
@@ -1381,7 +1475,9 @@ int main(int argc, char **argv)
         return 1;
     }
     apply_brightness(&state);
-    result = event_loop(&state);
+    result = event_loop(&state, hotplug);
+    if (hotplug >= 0)
+        close(hotplug);
 
     if (state.display)
         wl_display_disconnect(state.display);

@@ -4,8 +4,7 @@
 
 - **dmix** works only with the rebuilt q6asm modules ([driver/q6asm](../driver/q6asm/README.md), v0.5): on the
   stock ones `hw_ptr` stays at 0 and `aplay` on dmix never finishes draining, so one program plays at a time.
-  `/etc/asound.conf` still opens the card directly (`speaker`, `default`): an application that needs several sounds
-  at once mixes them itself and owns the pcm, or uses a `dmix` pcm of its own. PipeWire: not tried.
+  The [shared speaker option](../image/README.md#shared-speaker-playback) routes speaker and default through dmix for clients using the same UID. Direct hw clients remain exclusive.
 - **24-bit playback is silent**: the card offers S16_LE and S24_LE, but with S24_LE the speaker plays nothing (no error).
   Anything decoded to 32 bit (GStreamer's `avdec_*`, ffmpeg) was converted to S24_LE by the plug and came out silent.
   Since v0.3-rc3 `/etc/asound.conf` converts everything going through `speaker` (and `default`) to S16_LE
@@ -127,6 +126,36 @@
   why the image installs Mesa as a package in `/usr/lib/aarch64-linux-gnu` since v0.3.
 
 ## Video
+
+On device 81, the NSGo Gallery flower clip with B-frames stalled on its first pass with Venus.
+For a comparison, run each command separately in the Wayland session, press Play on the initially
+paused Video page and observe for at least 45 seconds. Exit the first instance before starting the second.
+Use a fresh graph directory for each run. Compare the PAUSED_PLAYING graphs and the video area over time.
+
+```sh
+NSGO_GALLERY_OPEN=Video GST_DEBUG_DUMP_DOT_DIR="$(mktemp -d)" /opt/nsgo-gallery/gallery
+GST_PLUGIN_FEATURE_RANK=v4l2h264dec:NONE NSGO_GALLERY_OPEN=Video GST_DEBUG_DUMP_DOT_DIR="$(mktemp -d)" /opt/nsgo-gallery/gallery
+```
+
+The second process used avdec_h264 and looped repeatedly. Keep the override scoped to the test process
+so other applications can use Venus. The Gallery sample is muted and does not test audio output.
+
+The end-of-stream timeout also occurred in the [screen and media soak test](../desktop/tests/screen-av-soak.sh)
+on device 81 with a 5-second 1080p30 Annex B stream without B-frames. Concatenating 36 or 480 copies into
+one clocked pipeline produced continuous output until the end, then timed out waiting for EOS. One and two
+copies with an unsynchronized fakesink exited normally. These runs also differ in sink and timing, so they
+do not isolate a single cause. Keep a timeout even for long streams without B-frames.
+
+On 81, a follow-up using the same 150-frame MP4 without B-frames, qtdemux, h264parse and v4l2h264dec
+exited normally with fakesink sync=false. With sync=true, the decoder logged all 150 buffers and waited
+for stop until the nine-second timeout. Adding a queue, disabling last-sample retention or converting to
+I420 did not resolve the timeout. Both the B-frame 1080p sample and the Gallery flower clip timed out
+with either clock setting. Follow-up tracing on 81 found a firmware EOS completion
+with tag zero and a failed buffer lookup in the decoder. See the [trace findings and experimental patch](../driver/venus/README.md#msm8953-drain-investigation-on-81-2026-12-16).
+The packaged decoder still exhibits this issue. Device 81 uses the [optional playback overlay](../driver/venus/README.md#optional-playback-installation-and-rollback).
+The Gallery user launcher selects the private V4L2 plugin. Other clients retain the Debian
+plugin and may still block when seeking. The previous launcher that forces software decoding
+is backed up on the device. Cold boot verification remains pending.
 
 - The video decoder `venus` of the 7.1.3 kernel package fails to start (-5, `Unsupported property: 0`): since v0.3-rc3
   the image replaces `venus-core` with the module of [driver/venus](../driver/venus/README.md) (optional part, without

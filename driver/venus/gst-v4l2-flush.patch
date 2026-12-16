@@ -1,0 +1,18 @@
+--- a/sys/v4l2/gstv4l2bufferpool.c
++++ b/sys/v4l2/gstv4l2bufferpool.c
+@@ -2364,8 +2364,15 @@
+ 
+   pool = GST_V4L2_BUFFER_POOL (bpool);
+ 
++  /* Releasing a capture group during STREAMOFF can synchronously call
++   * qbuf and re-enter the pool lock. STREAMON already replenishes the
++   * capture queue after flush, so defer that work until then. */
+   GST_OBJECT_LOCK (pool);
++  if (pool->group_released_handler)
++    g_signal_handler_block (pool->vallocator, pool->group_released_handler);
+   gst_v4l2_buffer_pool_streamoff (pool);
++  if (pool->group_released_handler)
++    g_signal_handler_unblock (pool->vallocator, pool->group_released_handler);
+   GST_OBJECT_UNLOCK (pool);
+ 
+   if (!V4L2_TYPE_IS_OUTPUT (pool->obj->type)) {

@@ -4,18 +4,57 @@
 upstream-style headless base system for explicit minimal builds. It is a layer, not a different distribution: the
 same kernel, Mesa, audio, networking and recovery rules apply.
 
+## Mobile desktop
+
+The default `DESKTOP_SHELL=mobile` uses a GTK4 Layer Shell overlay. Normal labwc windows are maximized
+without a server title bar. Client header bars remain under application control. Dialogs and fixed-size windows
+keep their normal decorations. The rule applies on first map. Existing windows can retain their old title bar.
+
+| Start | Motion | Result |
+| --- | --- | --- |
+| Top 14 px | Down 40 px | Toolbar for five seconds |
+| Top 14 px | Down 140 px | Wi-Fi, display, amplifier, notifications and Do Not Disturb |
+| Left 12 px | Right 72 px | Dismiss, hide keyboard, navigate in Settings or open tasks |
+| Right 12 px and bottom 18 px | Any | Pass through to the application, including corners |
+| Panel header | Up 70 px | Dismiss |
+
+Open the toolbar and tap 应用 to switch tasks. The control center puts Wi-Fi, Settings and rotation in one row.
+While a panel is visible, its Wi-Fi button follows NetworkManager device state over the system bus.
+The button shows 连接中 during connection, 离线 when disconnected and 已禁用 when the radio is disabled.
+An unavailable backend or missing adapter displays Wi-Fi ? and disables the button. Closing the panel
+releases the subscription. Tap the rotation button to cycle from automatic to portrait, landscape and back to automatic.
+The shell stores the mode in /etc/thinksmart/rotation.conf and defaults to automatic when absent.
+In automatic mode it samples the BMA253 every 400 ms and waits for two matching readings.
+Flat or diagonal positions retain the current orientation. Fixed modes stop sampling.
+The shell runs wlr-randr in the Wayland session. Keep the labwc touch mapping to DSI-1 so touch
+coordinates follow the output transform. Check both landscape directions with the physical panel.
+
+Home calls `thinksmart-shell show-apps`. Closing one task sends a Wayland close request. Notification history
+holds at most 30 entries in RAM and disappears on shell restart. Browser shortcuts are restricted to Firefox, Firefox ESR
+and Chromium. The mobile labwc configuration clears the default Alt+Left binding so the client receives Back. A client with no registered navigation handler opens the task list.
+
+The mobile session uses the PAM user bus. Labwc imports its display variables before starting the user unit.
+Run `systemctl --user status thinksmart-shell` and `journalctl --user -u thinksmart-shell` as the desktop user.
+The unit restarts after one second and leaves launched applications running. After three starts in 15 seconds,
+the rescue unit launches the classic panel and watchdog if installed, otherwise foot. After repair, stop
+`thinksmart-rescue.service`, reset failed units and restart `thinksmart-shell.service` with `systemctl --user`.
+To build the original launcher instead, set `DESKTOP_SHELL=classic`. Classic uses a private D-Bus session.
+
+### Mobile video runtime
+
+Mobile images include Debian's full GStreamer base, good, bad, libav, GTK4 and ALSA plugins and the inspection
+tools. Keep GTK3 for the Wayland plugin and GTK4 for the Shell and paintable sink. The mobile profile uses the
+full package even with AirPlay enabled. Gallery remains an external test application. Validate the runtime
+with gst-inspect-1.0 and check [Venus file playback limitations](known-issues.md#video) before deployment.
+
 ## What is installed
 
-- **labwc** on `tty1` as the Wayland compositor, started by `thinksmart-labwc.service` through `dbus-run-session`
-  so desktop children have a private session bus without adding a user-session service. The accessibility bus is
-  disabled (`GTK_A11Y=none`) because no screen-reader stack is installed. `getty@tty1` is masked and the default
-  target becomes `graphical.target`.
-- **rofi** as the application grid (`rofi -show drun`). Debian's rofi is an X11 client and uses labwc's XWayland
-  support; this is intentional until a maintained Wayland rofi is packaged. The launcher theme is touch-sized.
-- **waybar** with a minimal clock/network bar, **foot** and `foot-terminfo`/`ncurses-term`, **wvkbd** as the
+- **labwc** on tty1, with the accessibility bus disabled and the default target set to graphical.target.
+- **ThinkSmart Shell** in mobile mode or **rofi** and **Waybar** in classic mode.
+- **foot**, terminal definitions and **wvkbd** as the
   on-screen keyboard, **htop**, `wtype` and `grim`. wvkbd's layouts have no dismiss key, so the launcher's
   keyboard entry runs `/usr/local/bin/thinksmart-keyboard`: it starts the keyboard on the first tap and toggles
-  it between shown and hidden (SIGRTMIN) on later taps, keeping exactly one instance. A copy of
+  it between shown and hidden (SIGUSR1 and SIGUSR2) on later taps, keeping exactly one instance. A copy of
   `wvkbd.desktop` in `/usr/local/share/applications` shadows the package's own entry, which would otherwise
   pile up one unclosable instance per tap.
 - **wayvnc** with remote cursor support (`wayvnc -r 127.0.0.1`). It listens only on localhost; use ssh forwarding,
@@ -26,7 +65,7 @@ same kernel, Mesa, audio, networking and recovery rules apply.
   dependency chain that otherwise pulls a large Qt/OpenCV stack onto the device.
 - **thinksmart-launcher-watchdog**: a small C/Wayland daemon subscribed to the compositor's foreign-toplevel events.
   It does not scan `/proc` in the steady state. When no application toplevel exists it opens the rofi grid after a
-  short delay; `--close-all` closes current toplevels and is the basis of the Home action.
+  short delay in classic mode. Home presents the launcher without closing windows.
 - **thinksmart-screen**: the display policy daemon described below.
 - **thinksmart-settings**: a native GTK4/C settings application with gettext translations. It is intentionally not
   implemented in a heavier application runtime. It configures the screen policy and scans/connects Wi-Fi through
@@ -83,7 +122,11 @@ Turning the panel off this way changes only the display output: the system, ssh 
 The device is an always-on appliance. The screen service **only blanks the panel**; it never suspends, powers off or
 reboots the system.
 
-The policy is phone-like:
+In **Settings → Display → Blank screen after**, choose 2, 5, 10, 20 or 30 minutes, or 1 hour.
+The default is 2 minutes. The selection persists in `/etc/thinksmart/screen.conf`. Changing it while the panel
+is on starts a fresh countdown. Changing it while the panel is off leaves it off and applies the new interval
+on wake. A change in output orientation resets the countdown while the panel is on. Moving the device with
+orientation locked does not count as a rotation.
 
 1. touch, mouse/keyboard input or another compositor input event wakes the panel and resets the idle timer;
 2. when the VCNL4200 proximity sensor reports a person/hand nearby, the panel wakes and the idle timer is held;
@@ -153,8 +196,8 @@ remains the amplifier control `Speaker Amp Master` managed by `thinksmart-audio`
 
 `thinksmart-settings` is a single small GTK4 executable. It uses the system GTK4 runtime, gettext and no web engine.
 The zh_CN catalog is installed at `/usr/local/share/locale/zh_CN/LC_MESSAGES/thinksmart-settings.mo`. Set `LOCALE=zh_CN.UTF-8`
-in `image/config.env` to generate that glibc locale and make it the system default; the default `LOCALE=C.UTF-8` keeps
-the English/default UI.
+in `image/config.env` to generate that glibc locale and make it the system default. With the mobile Shell installed and the message locale set to `C.UTF-8`,
+Settings defaults to Chinese unless `LANGUAGE`, `LC_MESSAGES` or `LC_ALL` is set.
 
 The Display page exposes brightness, idle timeout, blanking method, proximity enable/thresholds and the three key
 actions. The Wi-Fi page rescans with NetworkManager, shows SSID/signal/security, and creates a connection with
@@ -182,10 +225,10 @@ dpkg --add-architecture arm64
 apt-get update
 apt-get install --no-install-recommends \
   gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu pkg-config gettext \
-  libwayland-bin libwayland-dev libwayland-dev:arm64 libgtk-4-dev:arm64
+  libwayland-bin libwayland-dev libwayland-dev:arm64 libgtk-4-dev:arm64 libgtk4-layer-shell-dev:arm64
 ./desktop/build.sh
 ```
 
-This writes `thinksmart-launcher-watchdog`, `thinksmart-screen`, `thinksmart-settings` and
+This writes `thinksmart-shell`, `thinksmart-launcher-watchdog`, `thinksmart-screen`, `thinksmart-settings` and
 `thinksmart-settings.zh_CN.mo` to `image/parts/`. `DESKTOP=1` is already the default; set `DESKTOP=0` explicitly for
 a headless image, then run the normal image build. CI cross-builds the same artifacts.

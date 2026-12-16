@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Recovery desktop for persistent shell failures
+
+[Service]
+ExecStart=/bin/sh -c 'if command -v waybar && command -v rofi; then waybar & exec /usr/local/sbin/thinksmart-launcher-watchdog; else exec foot; fi'

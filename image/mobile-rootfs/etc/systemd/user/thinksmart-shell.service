@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=ThinkSmart touch shell
+StartLimitIntervalSec=15
+StartLimitBurst=3
+OnFailure=thinksmart-rescue.service
+
+[Service]
+Type=dbus
+BusName=org.thinksmart.Shell
+Environment=GTK_A11Y=none
+ExecStart=/usr/local/bin/thinksmart-shell
+RestartMode=direct
+Restart=always
+RestartSec=1
+# Applications launched by the shell must outlive its restarts.
+KillMode=process

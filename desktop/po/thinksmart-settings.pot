@@ -45,6 +45,23 @@ msgstr ""
 msgid "10 minutes"
 msgstr ""
 
+#: src/thinksmart-settings.c
+msgid "20 minutes"
+msgstr ""
+
+#: src/thinksmart-settings.c
+msgid "30 minutes"
+msgstr ""
+
+#: src/thinksmart-settings.c
+msgid "1 hour"
+msgstr ""
+
+#: src/thinksmart-settings.c
+#, c-format
+msgid "%d ms"
+msgstr ""
+
 #: src/thinksmart-settings.c:293
 msgid "Never"
 msgstr ""

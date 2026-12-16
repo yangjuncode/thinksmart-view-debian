@@ -129,10 +129,14 @@ audio conversion), `-good` (the V4L2 decoders on the Venus hardware decoder, `ca
 audio), `h264parse` and `unixfdsink` from `-bad`, plus `libplist-2.0-4` and avahi's `libavahi-compat-libdnssd1`.
 
 Debian's `gstreamer1.0-plugins-bad` is a single package whose other plugins pull GTK 3, onnxruntime, oneDNN and ~80
-more packages (~210 MB). So `build.sh` installs only its library (`libgstreamer-plugins-bad1.0-0`, where the codec
+more packages (~210 MB). For headless and classic builds, `build.sh` installs only its library (`libgstreamer-plugins-bad1.0-0`, where the codec
 parsers live) and packs the two plugins it needs, unchanged, from Debian's `.deb` of the same version into a local
 package, `gstreamer1.0-plugins-bad-airplay`. It conflicts with the full package: `apt install
 gstreamer1.0-plugins-bad` on the device replaces it, if an application needs more.
+
+The mobile desktop always installs the full Debian package for NSGo, together with GTK4, libav, ALSA and the
+inspection tools. With AIRPLAY=1 it reuses those plugins and skips the conflicting subset package and its
+standalone deb. The following minimal package list applies to non-mobile profiles.
 
 The receiver itself is not in the image: the application that uses it ships it (for example as its child process)
 together with its firewall rules in `/etc/nftables.d/`. mDNS (avahi, UDP 5353 from the LAN) is already open in every
@@ -255,8 +259,7 @@ in a mount namespace with the image's rules and an empty `/run/udev` (it must ge
 path, no Debian Mesa or LLVM, `libEGL.so.1` loading Mesa through libglvnd (gbm and wayland platforms) and `ldd` of the
 GL libraries through qemu. Web layer: on (WPE ≥ 2.54, bubblewrap, user namespaces in the kernel, `ldd` of WebKit's
 processes) or off (no WebKit or bubblewrap). AirPlay runtime: on (its packages, the GStreamer plugins UxPlay's
-pipelines use, `ldd` of libplist, `libdns_sd` and the plugins) or off (no GStreamer at all when the web layer is off
-too). Front camera (found from `extlinux.conf`, the module or the camera DTB): no `fdtdir`, exactly one `fdt` naming
+pipelines use, `ldd` of libplist, `libdns_sd` and the plugins) or off (no GStreamer when web, camera and mobile desktop are all off). Front camera (found from `extlinux.conf`, the module or the camera DTB): no `fdtdir`, exactly one `fdt` naming
 the camera DTB, `cma=128M` once on the `append` line and after `deviceinfo_no_framebuffer=true`, that file in `/boot`, the original DTB still there, both DTBs as pinned in
 `driver/s5kc505a/dtb.sha256`, `extlinux.conf.nocamera` (with `fdtdir /` and no `cma=`), the module's vermagic, `modules.dep` and `modules.alias`,
 `v4l-utils`, libcamera 0.7 from trixie-backports (not 0.4), `ipa/ipa_soft_simple.so` with its signature and
@@ -264,7 +267,7 @@ the camera DTB, `cma=128M` once on the `append` line and after `deviceinfo_no_fr
 rule (`udevadm verify`), groups `video` and `render`, `ldd` of libcamera (with `libEGL.so.1` and `libGLESv2.so.2`
 resolved for the GPU debayer), the IPA and the GStreamer plugin and `gst-inspect-1.0 libcamerasrc` (0.7) through
 qemu; without it, `fdtdir /`, no `cma=`, no backports source or `dma_heap` rule (and no GStreamer when the web layer
-and the AirPlay runtime are off too).
+and the AirPlay runtime and mobile desktop are off too).
 
 ## After the first boot
 
@@ -377,3 +380,21 @@ DTB has not changed since); stop programs that use the camera, replace the modul
   as in [driver/venus](../driver/venus/README.md#building). For the AirPlay runtime, `apt install
   --no-install-recommends` the packages of `AIRPLAY_PACKAGES` in `build.sh`, then the
   `gstreamer1.0-plugins-bad-airplay_*_arm64.deb` an `AIRPLAY=1` build leaves in `$WORK_DIR/out/`.
+
+### Shared speaker playback
+
+Set SHARED_PLAYBACK=1 only with the rebuilt q6asm pair including driver/q6asm patch 0003.
+The default is 0. The builder rejects stock modules. Metadata alone cannot prove patch 0003
+is present. Check the build provenance and run the device test before distribution.
+
+The shared variant retains speaker softvol and the microphone route. Same-user clients of
+default and speaker share a 48 kHz stereo S16_LE dmix ring. Direct hardware clients can still
+occupy the card exclusively. Run bash desktop/tests/shared-playback.sh with the card idle.
+It checks overlapping silent streams and hardware pointer movement. Confirm audible playback
+separately. To revert, restore the saved /etc/asound.conf and reopen playback clients.
+
+### Optional Venus playback
+
+VENUS_PLAYBACK=1 enables the [tested decoder and private GStreamer wrapper](../driver/venus/README.md#optional-playback-installation-and-rollback)
+for the mobile build. The default is 0. Use the wrapper only for applications needing this
+playback fix. The kernel module affects every Venus client. Test the target hardware before rollout.

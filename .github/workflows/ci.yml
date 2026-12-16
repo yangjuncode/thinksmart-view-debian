@@ -55,14 +55,22 @@ jobs:
           dpkg --add-architecture arm64
           apt-get update -q
           DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            ca-certificates git gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu pkg-config gettext file python3 qemu-user-static \
-            libwayland-bin libwayland-dev libwayland-dev:arm64 libgtk-4-dev:arm64
+            ca-certificates git gcc libc6-dev gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu pkg-config gettext file python3 qemu-user-static \
+            libwayland-bin libwayland-dev libwayland-dev:arm64 libgtk-4-dev:arm64 libgtk4-layer-shell-dev:arm64 libcairo2-dev
       - uses: actions/checkout@v7
       - name: Build
-        run: PARTS_DIR=$PWD/out ./desktop/build.sh
+        run: |
+          cc -Wall -Wextra -Werror -Idesktop/src/mobile desktop/tests/mobile.c $(pkg-config --cflags --libs cairo) -lm -o /tmp/test-mobile
+          /tmp/test-mobile
+          cc -Wall -Wextra -Werror desktop/tests/proximity.c -o /tmp/test-proximity
+          /tmp/test-proximity
+          bash desktop/tests/idle-deadline.sh
+          python3 desktop/tests/test-observe-shell.py
+          python3 desktop/tests/test-panel-watch.py
+          PARTS_DIR=$PWD/out ./desktop/build.sh
       - name: Check
         run: |
-          for f in thinksmart-launcher-watchdog thinksmart-screen thinksmart-settings; do
+          for f in thinksmart-shell thinksmart-launcher-watchdog thinksmart-screen thinksmart-settings; do
             file "out/$f" | grep -q 'ELF 64-bit.*ARM aarch64'
           done
           file out/thinksmart-settings.zh_CN.mo | grep -q 'GNU message catalog'

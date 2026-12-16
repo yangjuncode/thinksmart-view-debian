@@ -56,6 +56,7 @@ WEB=${WEB:-0}
 AIRPLAY=${AIRPLAY:-0}
 CAMERA=${CAMERA:-0}
 DESKTOP=${DESKTOP:-1}
+DESKTOP_SHELL=${DESKTOP_SHELL:-mobile}
 ALLOW_UNMANAGED=${ALLOW_UNMANAGED:-0}
 DEBIAN_MIRROR=${DEBIAN_MIRROR:-http://deb.debian.org/debian}
 cd "$REPO"
@@ -117,8 +118,16 @@ CAMERA_SOURCES=etc/apt/sources.list.d/debian-backports.sources
 # never in the first package batch, because wayvnc and GTK depend on libgbm/libEGL and apt must see our Mesa's Provides
 # instead of pulling Debian's Mesa. rofi is the X11 launcher through XWayland (labwc depends on xwayland). foot-terminfo
 # and ncurses-term make top/htop/ssh clients work with the terminal types used on the device.
-DESKTOP_PACKAGES="labwc rofi waybar wvkbd foot foot-terminfo ncurses-term htop wayvnc adwaita-icon-theme
+DESKTOP_PACKAGES="labwc wvkbd foot foot-terminfo ncurses-term htop wayvnc adwaita-icon-theme
   fonts-wqy-microhei libgtk-4-1 wtype grim"
+case "$DESKTOP_SHELL" in
+    classic) DESKTOP_PACKAGES="$DESKTOP_PACKAGES rofi waybar"; desktop_name=labwc/rofi/waybar ;;
+    mobile) DESKTOP_PACKAGES="$DESKTOP_PACKAGES dbus-user-session libgtk4-layer-shell0 libgtk-3-0t64 wlr-randr
+        gstreamer1.0-tools gstreamer1.0-gtk4 gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+        gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-alsa"
+        desktop_name=labwc/mobile ;;
+    *) echo "DESKTOP_SHELL must be mobile or classic" >&2; exit 1 ;;
+esac
 
 # dmsetup: udev rules of device-mapper (55-dm.rules, 60-persistent-storage-dm.rules). /boot and the root file system
 # are device-mapper devices (kpartx in the initramfs): without them, no /dev/disk/by-uuid for /boot and emergency mode
@@ -197,7 +206,10 @@ case "$CAMERA" in
 esac
 case "$DESKTOP" in
     0|"") DESKTOP=0 ;;
-    1)  for f in thinksmart-launcher-watchdog thinksmart-screen thinksmart-settings thinksmart-settings.zh_CN.mo; do
+    1)  if [ "$DESKTOP_SHELL" = mobile ] && [ ! -x "$P/thinksmart-shell" ]; then
+            echo "Build thinksmart-shell with desktop/build.sh" >&2; exit 1
+        fi
+        for f in thinksmart-launcher-watchdog thinksmart-screen thinksmart-settings thinksmart-settings.zh_CN.mo; do
             [ -s "$P/$f" ] || { echo "DESKTOP=1 but no $P/$f: build it with desktop/build.sh" >&2; exit 1; }
         done ;;
     *)  echo "DESKTOP must be 0 or 1" >&2; exit 1 ;;
@@ -225,6 +237,19 @@ elif [ -s "$P/q6asm.ko" ] || [ -s "$P/q6asm-dai.ko" ]; then
     echo "only one of $P/q6asm.ko and q6asm-dai.ko: the two are built and installed together (driver/q6asm)" >&2
     exit 1
 fi
+VENUS_PLAYBACK=${VENUS_PLAYBACK:-0}
+case "$VENUS_PLAYBACK" in
+    0) ;;
+    1) [ "$DESKTOP" = 1 ] && [ "$DESKTOP_SHELL" = mobile ] && [ -s "$P/venus-core.ko" ] &&
+       [ -s "$P/venus-dec.ko" ] && [ -s "$P/libgstvideo4linux2.so" ] ||
+       { echo "VENUS_PLAYBACK needs mobile desktop, Venus core, decoder and V4L2 plugin" >&2; exit 1; } ;;
+    *) echo "VENUS_PLAYBACK must be 0 or 1" >&2; exit 1 ;;
+esac
+case "${SHARED_PLAYBACK:-0}" in
+    0) SHARED_PLAYBACK=0 ;;
+    1) [ "$Q6ASM" = 1 ] || { echo "SHARED_PLAYBACK needs rebuilt q6asm with patch 0003" >&2; exit 1; } ;;
+    *) echo "SHARED_PLAYBACK must be 0 or 1" >&2; exit 1 ;;
+esac
 # digital microphone codec and its DTB (optional, driver/msm8916-wcd-digital): both or neither. The codec module
 # without the DTB keeps the default 3.2 MHz; the DTB without the codec module is ignored.
 DMIC=0
@@ -318,7 +343,7 @@ cp "$MESA_DEB" "$R/tmp/"
 in_chroot apt-get install -y -q --no-install-recommends "/tmp/$(basename "$MESA_DEB")"
 if [ "$DESKTOP" = 1 ]; then
     # after mesa-freedreno: wayvnc/GTK must resolve libgbm/libEGL through it, never through Debian's Mesa
-    step "touch desktop (labwc, rofi, waybar, terminal and tools)"
+    step "touch desktop ($desktop_name, terminal and tools)"
     # shellcheck disable=SC2086
     in_chroot apt-get install -y -q --no-install-recommends $DESKTOP_PACKAGES
 fi
@@ -333,6 +358,9 @@ if [ "$AIRPLAY" = 1 ]; then
     step "AirPlay runtime (GStreamer for UxPlay)"
     # shellcheck disable=SC2086
     in_chroot apt-get install -y -q --no-install-recommends $AIRPLAY_PACKAGES
+fi
+# Mobile already has the full package, which conflicts with the AirPlay subset.
+if [ "$AIRPLAY" = 1 ] && ! { [ "$DESKTOP" = 1 ] && [ "$DESKTOP_SHELL" = mobile ]; }; then
     # gstreamer1.0-plugins-bad-airplay: AIRPLAY_BAD_PLUGINS, unchanged, out of Debian's gstreamer1.0-plugins-bad of the
     # same version as the installed libgstreamer-plugins-bad1.0-0. It conflicts with the full package, so
     # `apt install gstreamer1.0-plugins-bad` on the device replaces it. The parsing code itself is in
@@ -397,8 +425,17 @@ install_template() (
         while IFS= read -r -d '' f; do install_file "$f" "$R/${f#./}"; done
 )
 install_template "$FS"
+if [ "$SHARED_PLAYBACK" = 1 ]; then
+    bash "$REPO/image/shared-playback.sh" > "$R/etc/asound.conf"
+fi
 if [ "$DESKTOP" = 1 ]; then
     install_template "$DFS"
+    if [ "$DESKTOP_SHELL" = mobile ]; then
+        install_template "$REPO/image/mobile-rootfs"
+        install -m 0755 "$P/thinksmart-shell" "$R/usr/local/bin/thinksmart-shell"
+        # Share the PAM user bus with the shell, Home and notification clients.
+        sed -i 's|^ExecStart=/usr/bin/dbus-run-session -- /usr/bin/labwc$|ExecStart=/usr/bin/labwc|' "$R/etc/systemd/system/thinksmart-labwc.service"
+    fi
 fi
 sed -e "s/@BOOT_UUID@/$BOOT_UUID/; s/@ROOT_UUID@/$ROOT_UUID/" "$FS/etc/fstab.in" > "$R/etc/fstab"
 sed -e "s|@LAN_V4@|{ $LAN_V4 }|; s|@LAN_V6@|{ $LAN_V6 }|; s|@LAN_TCP_PORTS@|{ $(echo "$LAN_TCP_PORTS" | sed 's/[ ,]\{1,\}/, /g') }|g" "$FS/etc/nftables.conf.in" > "$R/etc/nftables.conf"
@@ -570,6 +607,9 @@ if [ "$CAMERA" = 1 ]; then
     printf '%s\n' "# CAMERA=1 (image/build.sh): libcamera's dma-buf heaps for group video, like /dev/media* and /dev/video*" \
         'SUBSYSTEM=="dma_heap", GROUP="video", MODE="0660"' > "$R/$CAMERA_UDEV_RULE"
 fi
+if [ "$VENUS_PLAYBACK" = 1 ]; then
+    bash "$REPO/driver/venus/install-playback.sh" "$R" "$P"
+fi
 in_chroot ldconfig
 in_chroot depmod -a "$KVER"
 # BMA253 accelerometer (screen rotation): normally udev loads it from the device tree alias
@@ -638,7 +678,7 @@ repository: $COMMIT
 Debian: $(cat "$R/etc/debian_version") arm64 (systemd $(in_chroot dpkg-query -W -f='${Version}' systemd))
 kernel: $KVER (postmarketOS linux-postmarketos-qcom-msm8953, frozen), postmarketOS initramfs
 Mesa: $(in_chroot dpkg-query -W -f='${Version}' mesa-freedreno) (mesa-freedreno, freedreno only, libglvnd vendor)
-desktop: $([ "$DESKTOP" = 1 ] && echo "labwc/rofi/waybar (DESKTOP=1)" || echo off)
+desktop: $([ "$DESKTOP" = 1 ] && echo "$desktop_name (DESKTOP=1)" || echo off)
 preseeded Wi-Fi profile: $expect_wifi
 preseeded ssh authorized keys: $expect_keys
 preseeded root password: $expect_root
@@ -647,6 +687,8 @@ AirPlay runtime: $([ "$AIRPLAY" = 1 ] && in_chroot dpkg-query -W -f='GStreamer $
 ${EXTRA:-customization: none}
 UUID: boot $BOOT_UUID  root $ROOT_UUID
 EOF
+[ "$VENUS_PLAYBACK" = 0 ] || echo "video: Venus playback overlay" >> "$R/etc/thinksmart-version"
+[ "$SHARED_PLAYBACK" = 0 ] || echo "audio: shared playback (dmix)" >> "$R/etc/thinksmart-version"
 [ "$Q6ASM" = 0 ] || echo "audio: q6asm and q6asm-dai rebuilt (driver/q6asm)" >> "$R/etc/thinksmart-version"
 [ "$DMIC" = 0 ] || echo "audio: msm8916-wcd-digital rebuilt and DTB with qcom,dmic-sample-rate = 2.4 MHz (driver/msm8916-wcd-digital)" >> "$R/etc/thinksmart-version"
 [ "$CAMERA" = 0 ] || echo "camera: s5kc505a, fdt /$CAMERA_DTB and $CAMERA_CMA (extlinux.conf.nocamera: without them), libcamera $(in_chroot dpkg-query -W -f='${Version}' libcamera0.7) (trixie-backports), /dev/dma_heap for group video" >> "$R/etc/thinksmart-version"

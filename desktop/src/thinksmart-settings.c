@@ -19,6 +19,7 @@
 
 typedef struct {
     GtkWindow *window;
+    GtkWindow *connect_dialog;
     GtkLabel *status_label;
     GtkDropDown *timeout_dropdown;
     GtkDropDown *blank_mode_dropdown;
@@ -146,7 +147,7 @@ static bool usb_service_active(void)
     return g_spawn_check_wait_status(status, NULL);
 }
 
-static const int timeout_values[] = { 30000, 60000, 120000, 300000, 600000, 0 };
+static const int timeout_values[] = { 120000, 300000, 600000, 1200000, 1800000, 3600000 };
 static const char *const action_values[] = {
     "none", "home", "settings", "screen-toggle", "brightness-up", "brightness-down",
 };
@@ -157,7 +158,7 @@ static int index_for_int(const int *values, size_t count, int value)
         if (values[i] == value)
             return (int)i;
     }
-    return 2;
+    return -1;
 }
 
 static int index_for_string(const char *const *values, size_t count, const char *value)
@@ -185,6 +186,14 @@ static gboolean brightness_write_timeout(void *data)
     return G_SOURCE_REMOVE;
 }
 
+static void brightness_flush(SettingsApp *app)
+{
+    if (!app->brightness_source)
+        return;
+    g_clear_handle_id(&app->brightness_source, g_source_remove);
+    screen_set_int("brightness_percent", app->pending_brightness);
+}
+
 static void brightness_changed(GtkRange *range, void *data)
 {
     SettingsApp *app = data;
@@ -203,6 +212,9 @@ static void timeout_changed(GtkDropDown *dropdown, GParamSpec *pspec, void *data
     if (app->loading || selected >= G_N_ELEMENTS(timeout_values))
         return;
     screen_set_int("idle_timeout_ms", timeout_values[selected]);
+    GListModel *model = gtk_drop_down_get_model(dropdown);
+    if (g_list_model_get_n_items(model) > G_N_ELEMENTS(timeout_values))
+        gtk_string_list_remove(GTK_STRING_LIST(model), G_N_ELEMENTS(timeout_values));
 }
 
 static void blank_mode_changed(GtkDropDown *dropdown, GParamSpec *pspec, void *data)
@@ -292,7 +304,9 @@ static GtkWidget *build_display_page(SettingsApp *app)
     g_signal_connect(app->brightness_scale, "value-changed", G_CALLBACK(brightness_changed), app);
 
     {
-        char *labels[] = { _("30 seconds"), _("1 minute"), _("2 minutes"), _("5 minutes"), _("10 minutes"), _("Never") };
+        char *labels[] = { _("2 minutes"), _("5 minutes"), _("10 minutes"),
+                           _("20 minutes"), _("30 minutes"), _("1 hour") };
+        G_STATIC_ASSERT(G_N_ELEMENTS(labels) == G_N_ELEMENTS(timeout_values));
         app->timeout_dropdown = GTK_DROP_DOWN(string_dropdown(labels, G_N_ELEMENTS(labels)));
         gtk_box_append(GTK_BOX(box), row_box(_("Blank screen after"), GTK_WIDGET(app->timeout_dropdown)));
         g_signal_connect(app->timeout_dropdown, "notify::selected", G_CALLBACK(timeout_changed), app);
@@ -346,8 +360,20 @@ static void load_display_settings(SettingsApp *app)
     char buffer[256];
     app->loading = true;
     gtk_range_set_value(GTK_RANGE(app->brightness_scale), read_screen_int("brightness_percent", 75));
-    gtk_drop_down_set_selected(app->timeout_dropdown,
-        (guint)index_for_int(timeout_values, G_N_ELEMENTS(timeout_values), read_screen_int("idle_timeout_ms", 120000)));
+    int timeout = read_screen_int("idle_timeout_ms", 120000);
+    int selection = index_for_int(timeout_values, G_N_ELEMENTS(timeout_values), timeout);
+    GListModel *model = gtk_drop_down_get_model(app->timeout_dropdown);
+    if (g_list_model_get_n_items(model) > G_N_ELEMENTS(timeout_values))
+        gtk_string_list_remove(GTK_STRING_LIST(model), G_N_ELEMENTS(timeout_values));
+    if (selection < 0) {
+        // Preserve older configurations without silently substituting a preset.
+        g_autofree char *custom = g_strdup_printf(_("%d ms"), timeout);
+        const char *label = timeout == 0 ? _("Never") : timeout == 30000 ? _("30 seconds") :
+                            timeout == 60000 ? _("1 minute") : custom;
+        gtk_string_list_append(GTK_STRING_LIST(model), label);
+        selection = G_N_ELEMENTS(timeout_values);
+    }
+    gtk_drop_down_set_selected(app->timeout_dropdown, selection);
     if (read_screen_value("blank_mode", buffer, sizeof(buffer)))
         gtk_drop_down_set_selected(app->blank_mode_dropdown, !strcmp(buffer, "backlight") ? 1 : 0);
     gtk_switch_set_active(app->proximity_switch, read_screen_int("proximity_enabled", 1) != 0);
@@ -401,8 +427,10 @@ static void window_removed(GtkApplication *application, GtkWindow *window, void 
     if (!app || app->window != window)
         return;
     g_object_set_data(G_OBJECT(application), "settings", NULL);
+    if (app->connect_dialog)
+        g_object_remove_weak_pointer(G_OBJECT(app->connect_dialog), (gpointer *)&app->connect_dialog);
     app->window = NULL;
-    g_clear_handle_id(&app->brightness_source, g_source_remove);
+    brightness_flush(app);
     g_clear_handle_id(&app->usb_source, g_source_remove);
     g_clear_handle_id(&app->scan_source, g_source_remove);
     g_cancellable_cancel(app->cancel);
@@ -696,6 +724,8 @@ static gboolean wifi_list_after_rescan(void *data)
 {
     SettingsApp *app = data;
     app->scan_source = 0;
+    if (!app->window)
+        return G_SOURCE_REMOVE;
     wifi_scan_list(app);
     return G_SOURCE_REMOVE;
 }
@@ -713,10 +743,12 @@ static void wifi_task_ready(GObject *source, GAsyncResult *result, void *data)
     bool exited = ok && g_subprocess_get_if_exited(G_SUBPROCESS(source)) && g_subprocess_get_exit_status(G_SUBPROCESS(source)) == 0;
 
     if (task->type == WIFI_TASK_RESCAN) {
-        if (ok && exited)
-                    app->scan_source = g_timeout_add(1200, wifi_list_after_rescan, app);
-        else
+        if (ok && exited) {
+            g_clear_handle_id(&app->scan_source, g_source_remove);
+            app->scan_source = g_timeout_add(1200, wifi_list_after_rescan, app);
+        } else {
             wifi_set_busy(app, false, error_output && *error_output ? error_output : _("Wi-Fi rescan failed."));
+        }
     } else if (task->type == WIFI_TASK_SCAN) {
         if (ok && exited)
             populate_wifi_list(app, output);
@@ -768,6 +800,7 @@ static void wifi_spawn(SettingsApp *app, WifiTaskType type, const char *const *a
 static void wifi_start_scan(SettingsApp *app)
 {
     static const char *const argv[] = { NMCLI, "device", "wifi", "rescan", NULL };
+    g_clear_handle_id(&app->scan_source, g_source_remove);
     wifi_set_busy(app, true, _("Scanning Wi-Fi networks…"));
     wifi_spawn(app, WIFI_TASK_RESCAN, argv, NULL);
 }
@@ -787,6 +820,10 @@ static void connect_dialog_free(void *data)
 
 static void connect_dialog_close(ConnectDialog *dialog)
 {
+    if (dialog->app->connect_dialog == dialog->dialog) {
+        g_object_remove_weak_pointer(G_OBJECT(dialog->dialog), (gpointer *)&dialog->app->connect_dialog);
+        dialog->app->connect_dialog = NULL;
+    }
     gtk_window_destroy(dialog->dialog);
 }
 
@@ -841,12 +878,18 @@ static void wifi_row_activated(GtkListBox *list, GtkListBoxRow *row, void *data)
 
     if (!ssid || !*ssid)
         return;
+    if (app->connect_dialog) {
+        gtk_window_present(app->connect_dialog);
+        return;
+    }
     dialog = g_new0(ConnectDialog, 1);
     dialog->app = app;
     dialog->ssid = g_strdup(ssid);
     dialog->secured = secured;
     window = gtk_window_new();
     dialog->dialog = GTK_WINDOW(window);
+    app->connect_dialog = GTK_WINDOW(window);
+    g_object_add_weak_pointer(G_OBJECT(window), (gpointer *)&app->connect_dialog);
     g_object_set_data_full(G_OBJECT(window), "connect-dialog", dialog, connect_dialog_free);
     gtk_window_set_title(GTK_WINDOW(window), _("Connect to Wi-Fi"));
     gtk_window_set_transient_for(GTK_WINDOW(window), app->window);
@@ -961,6 +1004,8 @@ static void show_page(GtkApplication *gtk_app, const char *page)
 
     load_css();
     window = gtk_application_window_new(gtk_app);
+    if (g_file_test("/usr/local/bin/thinksmart-shell", G_FILE_TEST_IS_EXECUTABLE))
+        gtk_window_set_decorated(GTK_WINDOW(window), FALSE);
     app->window = GTK_WINDOW(window);
     gtk_window_set_title(GTK_WINDOW(window), _("ThinkSmart Settings"));
     gtk_window_set_default_size(GTK_WINDOW(window), 800, 1180);
@@ -993,6 +1038,42 @@ static void show_page(GtkApplication *gtk_app, const char *page)
     wifi_start_scan(app);
 }
 
+static void navigate(GDBusConnection *bus, const char *sender, const char *path, const char *interface,
+                     const char *method, GVariant *parameters, GDBusMethodInvocation *call, gpointer data)
+{
+    (void)bus; (void)sender; (void)path; (void)interface; (void)method; (void)parameters;
+    SettingsApp *app = g_object_get_data(G_OBJECT(data), "settings");
+    const char *status = "unsupported";
+    if (app && app->connect_dialog && gtk_window_is_active(app->connect_dialog)) {
+        GtkWindow *dialog = app->connect_dialog;
+        g_object_remove_weak_pointer(G_OBJECT(dialog), (gpointer *)&app->connect_dialog);
+        app->connect_dialog = NULL;
+        gtk_window_destroy(dialog);
+        status = "handled";
+    } else if (app && gtk_window_is_active(app->window)) {
+        if (g_strcmp0(gtk_stack_get_visible_child_name(app->stack), "display")) {
+            gtk_stack_set_visible_child_name(app->stack, "display");
+            status = "handled";
+        } else {
+            status = "at-root";
+        }
+    }
+    g_dbus_method_invocation_return_value(call, g_variant_new("(s)", status));
+}
+
+static void navigation_start(GApplication *application, gpointer data)
+{
+    (void)data;
+    static const GDBusInterfaceVTable table = { .method_call = navigate };
+    GDBusConnection *bus = g_application_get_dbus_connection(application);
+    g_autoptr(GDBusNodeInfo) node = g_dbus_node_info_new_for_xml(
+        "<node><interface name='org.thinksmart.Navigation'><method name='Back'>"
+        "<arg type='s' direction='out'/></method></interface></node>", NULL);
+    if (bus && node)
+        g_dbus_connection_register_object(bus, "/org/thinksmart/Navigation", node->interfaces[0],
+                                          &table, application, NULL, NULL);
+}
+
 static int command_line(GApplication *application, GApplicationCommandLine *command, void *data)
 {
     (void)data;
@@ -1007,12 +1088,18 @@ int main(int argc, char **argv)
     GtkApplication *app;
     int status;
     setlocale(LC_ALL, "");
+    // Match the mobile Shell on minimal images with no translated system locale.
+    if (!g_getenv("LANGUAGE") && !g_getenv("LC_MESSAGES") && !g_getenv("LC_ALL") &&
+        !g_strcmp0(setlocale(LC_MESSAGES, NULL), "C.UTF-8") &&
+        g_file_test("/usr/local/bin/thinksmart-shell", G_FILE_TEST_IS_EXECUTABLE))
+        g_setenv("LANGUAGE", "zh_CN", FALSE);
     bindtextdomain("thinksmart-settings", "/usr/local/share/locale");
     bind_textdomain_codeset("thinksmart-settings", "UTF-8");
     textdomain("thinksmart-settings");
     app = gtk_application_new("org.thinksmart.Settings", G_APPLICATION_HANDLES_COMMAND_LINE);
     g_application_add_main_option(G_APPLICATION(app), "wifi", 0, 0, G_OPTION_ARG_NONE, "Wi-Fi", NULL);
     g_application_add_main_option(G_APPLICATION(app), "usb", 0, 0, G_OPTION_ARG_NONE, "USB", NULL);
+    g_signal_connect(app, "startup", G_CALLBACK(navigation_start), NULL);
     g_signal_connect(app, "command-line", G_CALLBACK(command_line), NULL);
     g_signal_connect(app, "window-removed", G_CALLBACK(window_removed), NULL);
     status = g_application_run(G_APPLICATION(app), argc, argv);

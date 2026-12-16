@@ -1,0 +1,76 @@
+--- a/vdec.c
++++ b/vdec.c
+@@ -1231,6 +1231,17 @@
+ 		v4l2_m2m_buf_done(buf, VB2_BUF_STATE_ERROR);
+ }
+ 
++/* Keep the quirk private to the decoder, leaving the core module ABI intact. */
++struct vdec_instance {
++	struct venus_inst inst;
++	bool pending_eos;
++};
++
++static struct vdec_instance *decoder(struct venus_inst *inst)
++{
++	return container_of(inst, struct vdec_instance, inst);
++}
++
+ static int vdec_stop_capture(struct venus_inst *inst)
+ {
+ 	int ret = 0;
+@@ -1295,6 +1306,7 @@
+ 	else
+ 		ret = vdec_stop_output(inst);
+ 
++	WRITE_ONCE(decoder(inst)->pending_eos, false);
+ 	venus_helper_buffers_done(inst, q->type, VB2_BUF_STATE_ERROR);
+ 
+ 	inst->session_error = 0;
+@@ -1383,8 +1395,17 @@
+ 
+ 	mutex_lock(&inst->lock);
+ 
+-	if (inst->next_buf_last && V4L2_TYPE_IS_CAPTURE(vb->vb2_queue->type) &&
+-	    inst->codec_state == VENUS_DEC_STATE_DRC) {
++	if (V4L2_TYPE_IS_CAPTURE(vb->vb2_queue->type) &&
++	    ((inst->next_buf_last && inst->codec_state == VENUS_DEC_STATE_DRC) ||
++	     (inst->codec_state == VENUS_DEC_STATE_DRAIN &&
++	      xchg(&decoder(inst)->pending_eos, false)))) {
++		if (inst->codec_state == VENUS_DEC_STATE_DRAIN) {
++			inst->drain_active = false;
++			inst->codec_state = VENUS_DEC_STATE_STOPPED;
++			vbuf->flags = 0;
++			vb->timestamp = 0;
++			vb->planes[0].data_offset = 0;
++		}
+ 		vbuf->flags |= V4L2_BUF_FLAG_LAST;
+ 		vbuf->sequence = inst->sequence_cap++;
+ 		vbuf->field = V4L2_FIELD_NONE;
+@@ -1428,6 +1449,18 @@
+ 
+ 	vbuf = venus_helper_find_buf(inst, type, tag);
+ 	if (!vbuf) {
++		/* MSM8953 can send an empty EOS with tag zero while buffer
++		 * zero still holds a decoded frame. Return LAST on the next
++		 * capture QBUF, without taking a buffer owned by firmware.
++		 */
++		if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
++		    !tag && !bytesused && (flags & V4L2_BUF_FLAG_LAST) &&
++		    inst->codec_state == VENUS_DEC_STATE_DRAIN &&
++		    of_device_is_compatible(inst->core->dev->of_node,
++					    "qcom,msm8953-venus")) {
++			WRITE_ONCE(decoder(inst)->pending_eos, true);
++			return;
++		}
+ 		venus_helper_change_dpb_owner(inst, vbuf, type, buf_type, tag);
+ 		return;
+ 	}
+@@ -1685,7 +1718,7 @@
+ 	struct venus_inst *inst;
+ 	int ret;
+ 
+-	inst = kzalloc_obj(*inst);
++	inst = kzalloc(sizeof(struct vdec_instance), GFP_KERNEL);
+ 	if (!inst)
+ 		return -ENOMEM;
+ 

@@ -1,0 +1,21 @@
+--- a/vdec.c
++++ b/vdec.c
+@@ -1129,6 +1129,18 @@
+ 				ret = venus_helper_queue_dpb_bufs(inst);
+ 				if (ret)
+ 					return ret;
++			} else if (of_device_is_compatible(inst->core->dev->of_node,
++						    "qcom,msm8953-venus") &&
++				   vb2_start_streaming_called(v4l2_m2m_get_vq(inst->m2m_ctx,
++					V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE))) {
++				/* CAPTURE restarted first during seek, with OUTPUT off. */
++				ret = venus_helper_queue_dpb_bufs(inst);
++				if (ret)
++					return ret;
++				ret = venus_helper_process_initial_cap_bufs(inst);
++				if (ret)
++					return ret;
++				inst->streamon_cap = 1;
+ 			}
+ 		}
+ 		goto done;

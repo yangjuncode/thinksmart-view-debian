@@ -1,0 +1,184 @@
+--- a/core/hoist.go
++++ b/core/hoist.go
+@@ -1165,10 +1165,10 @@
+ }
+ 
+ // back routes Escape or back: the root view's Topmost overlay listening for cancel, else the topmost overlay listening for cancel, in the topmost modal or the root view and then in the frames there, else the topmost modal, else the innermost stack that can pop. A confined owner's overlay listens only while the focus is within that owner (Scope.Confine).
+-func (t *Tree) back() {
++func (t *Tree) back() bool {
+ 	if o := t.topmostCancel(t.view); o != nil {
+ 		t.within(o.owner, o.h.cancel)
+-		return
++		return true
+ 	}
+ 	host := t.view
+ 	for {
+@@ -1180,16 +1180,16 @@
+ 	}
+ 	if o := t.topOverlay(host); o != nil {
+ 		t.within(o.owner, o.h.cancel)
+-		return
++		return true
+ 	}
+ 	if o := t.framedCancel(host); o != nil {
+ 		t.within(o.owner, o.h.cancel)
+-		return
++		return true
+ 	}
+ 	if host.kind == driver.KindModal {
+ 		if t.nav != nil {
+ 			if stack := t.nav.innerStack(t, host); stack != nil && t.pop(stack) {
+-				return
++				return true
+ 			}
+ 		}
+ 		if f := host.hoist.modal.OnRequestClose; f != nil {
+@@ -1199,7 +1199,7 @@
+ 			// A confined owner's modal covers the window around it, so back takes it away whether or not its owner removes it, as the user expects (Scope.Confine). Deleting its view dismisses it on every platform, which a hidden one is not where the platform presented it; its owner removing it later finds it gone.
+ 			t.discard(host)
+ 		}
+-		return
++		return true
+ 	}
+ 	var places *keyPlaces
+ 	if len(t.backs) > 0 {
+@@ -1212,16 +1212,26 @@
+ 		taken := false
+ 		t.within(b.owner, func() { taken = b.fn() })
+ 		if taken {
+-			return
++			return true
+ 		}
+ 	}
+ 	if t.nav != nil {
+ 		if stack := t.nav.innerStack(t, host); stack != nil && t.pop(stack) {
+-			return
++			return true
+ 		}
+ 	}
+ 	t.commands = append(t.commands, driver.MountItem{Kind: driver.ItemBackUnhandled})
+ 	t.changed = true
++	return false
++}
++
++// SystemBack runs on the engine queue and reports whether the app consumed Back.
++func (t *Tree) SystemBack() bool {
++	t.previewing, t.previewed = nil, 0
++	handled := t.back()
++	t.peek(nil, nil)
++	t.changed = true
++	return handled
+ }
+ 
+ // backPreview returns what a back gesture moves, as back routes it: the
+--- a/internal/engine/engine.go
++++ b/internal/engine/engine.go
+@@ -1213,7 +1213,12 @@
+ 					continue
+ 				}
+ 				// The platform waits for the answer, not for the commit.
+-				consumed := t.KeyDown(req.event)
++				var consumed bool
++				if req.event.Kind == driver.EventBack {
++					consumed = t.SystemBack()
++				} else {
++					consumed = t.KeyDown(req.event)
++				}
+ 				taken[i].keyDown = nil
+ 				e.recordKeyDownWait(time.Since(req.enqueuedAt))
+ 				req.done <- consumed
+--- a/internal/platform/linux/linux.go
++++ b/internal/platform/linux/linux.go
+@@ -490,6 +490,9 @@
+ // Run opens a window showing app and runs GTK's main loop. Call it from
+ // main; it returns when the window closes.
+ func Run(app engine.App, opts Options) {
++	if os.Getenv("THINKSMART_GALLERY") == "1" {
++		opts.ID = "dev.oneo.nsgo.gallery"
++	}
+ 	args := engine.Launched(opts.LaunchFiles)
+ 	// One copy runs per app ID; an app without one, a test's window, or a dev build runs as many as it is started.
+ 	instance, alreadyRunning := claimRunInstance(opts, args)
+@@ -504,6 +507,9 @@
+ 		panic("nsgo: " + err.Error())
+ 	}
+ 	w.watchSession()
++	if opts.ID == "dev.oneo.nsgo.gallery" {
++		defer w.exportBack()()
++	}
+ 	if instance != nil {
+ 		instance.SetDelivery(func(args engine.Launch) { w.post(func() { w.launched(args) }) })
+ 	}
+@@ -2629,3 +2635,63 @@
+ 	w.keys = keys
+ 	w.keyMatcher.SetKeymap(keys)
+ }
++
++var navigationTable gDBusInterfaceVTable
++
++func (w *window) exportBack() func() {
++	noop := func() {}
++	trayBind()
++	bus := sessionBus()
++	if bus == 0 {
++		return noop
++	}
++	var err uintptr
++	node := gDBusNodeInfoNewForXML(cstr("<node><interface name='org.thinksmart.Navigation'><method name='Back'><arg type='s' direction='out'/></method></interface></node>"), &err)
++	if err != 0 {
++		gErrorFree(err)
++		return noop
++	}
++	if node == 0 {
++		return noop
++	}
++	info := gDBusNodeInfoLookupInterface(node, cstr("org.thinksmart.Navigation"))
++	navigationTable.MethodCall = newCallback(systemBack)
++	reg := gDBusConnectionRegisterObject(bus, cstr("/org/thinksmart/Navigation"), info, &navigationTable, w.handle, 0, &err)
++	if err != 0 {
++		gErrorFree(err)
++		return noop
++	}
++	if reg == 0 {
++		return noop
++	}
++	owner := gBusOwnNameOnConnection(bus, cstr(w.appID), 4, 0, 0, 0, 0)
++	return func() {
++		if owner != 0 {
++			gBusUnownName(owner)
++		}
++		gDBusConnectionUnregisterObject(bus, reg)
++	}
++}
++
++func systemBack(conn, sender, path, iface, method, params, invocation, data uintptr) {
++	w := windowOf(data)
++	reply := func(status string) {
++		v := gVariantNewString(cstr(status))
++		gDBusMethodInvocationReturnValue(invocation, gVariantNewTuple(&v, 1))
++	}
++	if w == nil || w.closing.Load() || w.win == 0 || gtkWindowIsActive(w.win) == 0 || w.engine == nil {
++		reply("unsupported")
++		return
++	}
++	// The engine may need GTK to finish the current frame before accepting Back.
++	go func(e *engine.Engine) {
++		handled, err := e.DispatchKeyDownTimeout(driver.Event{Kind: driver.EventBack}, 210*time.Millisecond)
++		if err != nil {
++			reply("unsupported")
++		} else if handled {
++			reply("handled")
++		} else {
++			reply("at-root")
++		}
++	}(w.engine)
++}
+--- a/examples/gallery/app.go
++++ b/examples/gallery/app.go
+@@ -863,5 +863,5 @@
+ 	for _, name := range names {
+ 		opts = append(opts, nsgo.Component(name, components[name]))
+ 	}
+-	nsgo.Run(Root, append(opts, nsgo.WindowSize(1080, 760), nsgo.WindowMaterial(desktop.WindowMaterialSidebar))...)
++	nsgo.Run(Root, append(opts, nsgo.WindowSize(1080, 760), nsgo.WindowMaterial(desktop.WindowMaterialNone))...)
+ }

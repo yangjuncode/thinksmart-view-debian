@@ -1,0 +1,6 @@
+name: ts_navigation
+environment:
+  sdk: ^3.9.0
+dependencies:
+  flutter:
+    sdk: flutter

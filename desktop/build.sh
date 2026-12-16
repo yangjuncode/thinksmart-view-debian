@@ -22,7 +22,7 @@ done
     echo "missing arm64 libwayland-client.so (dpkg --add-architecture arm64; install libwayland-dev:arm64)" >&2
     exit 1
 }
-"$PKGCONFIG" --exists gtk4 || {
+"$PKGCONFIG" --exists gtk4 gtk4-layer-shell-0 gio-unix-2.0 || {
     echo "missing arm64 GTK4 development files (libgtk-4-dev:arm64)" >&2
     exit 1
 }
@@ -46,6 +46,9 @@ compile() {
     install -m 0755 "$W/$output" "$OUT/$output"
 }
 
+# shellcheck disable=SC2046
+compile thinksmart-shell -Wno-unused-parameter "$REPO"/desktop/src/mobile/*.c "$W/wlr-foreign-toplevel-management-unstable-v1.c" $("$PKGCONFIG" --cflags --libs gtk4 gtk4-layer-shell-0 gio-unix-2.0) -lm
+
 compile thinksmart-launcher-watchdog \
     "$REPO/desktop/src/thinksmart-launcher-watchdog.c" \
     "$W/wlr-foreign-toplevel-management-unstable-v1.c"
@@ -66,6 +69,7 @@ install -m 0755 "$W/thinksmart-settings" "$OUT/thinksmart-settings"
 msgfmt --check -o "$W/thinksmart-settings.zh_CN.mo" "$REPO/desktop/po/zh_CN.po"
 install -m 0644 "$W/thinksmart-settings.zh_CN.mo" "$OUT/thinksmart-settings.zh_CN.mo"
 
+echo "built: $OUT/thinksmart-shell"
 echo "built: $OUT/thinksmart-launcher-watchdog"
 echo "built: $OUT/thinksmart-screen"
 echo "built: $OUT/thinksmart-settings"
