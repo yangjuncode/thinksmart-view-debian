@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <glib.h>
 #include <glib/gi18n.h>
@@ -34,6 +36,11 @@ typedef struct {
     GtkDropDown *keyboard;
     GtkSwitch *suggestions;
     GtkLabel *keyboard_status;
+    GApplication *gapp;
+    int keyboard_install;
+    bool keyboard_busy;
+    bool keyboard_saved_touch;
+    bool keyboard_saved_suggestions;
     GtkSwitch *proximity_switch;
     GtkScale *brightness_scale;
     GtkSpinButton *proximity_enter_spin;
@@ -56,6 +63,14 @@ typedef struct {
     guint brightness_source;
     int pending_brightness;
 } SettingsApp;
+
+typedef struct {
+    SettingsApp *app;
+    GSubprocess *process;
+    bool backend;
+    bool touch;
+    bool suggestions;
+} KeyboardTask;
 
 typedef enum {
     WIFI_TASK_RESCAN,
@@ -294,38 +309,152 @@ static GtkWidget *row_box(const char *label_text, GtkWidget *control)
     return box;
 }
 
+static void settings_free(void *data);
+
+static bool keyboard_file(const char *path, bool executable)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0)
+        return false;
+    return access(path, executable ? X_OK : R_OK) == 0;
+}
+
+static int keyboard_check_install(void)
+{
+    static const char *const programs[] = {
+        KEYBOARD_BIN "thinksmart-ime",
+        KEYBOARD_BIN "thinksmart-ime-control",
+    };
+    static const char *const files[] = {
+        "/usr/local/lib/thinksmart-ime/libmsime_engine.so",
+        "/usr/local/share/thinksmart-ime/msime-pinyin.db",
+        "/usr/local/share/thinksmart-ime/msime-english.db",
+        "/usr/local/share/thinksmart-ime/msime-bigram.bin",
+        "/usr/local/share/thinksmart-ime/msime-trigram.bin",
+    };
+    bool program = true;
+    for (size_t i = 0; i < G_N_ELEMENTS(programs); i++)
+        if (!keyboard_file(programs[i], true))
+            program = false;
+    if (!program)
+        return 0;
+    for (size_t i = 0; i < G_N_ELEMENTS(files); i++)
+        if (!keyboard_file(files[i], false))
+            return 1;
+    return 2;
+}
+
+static void keyboard_update(SettingsApp *app, const char *status)
+{
+    bool busy = app->keyboard_busy;
+    int install = app->keyboard_install;
+    gtk_widget_set_sensitive(GTK_WIDGET(app->keyboard), !busy && (install == 2 || app->keyboard_saved_touch));
+    gtk_widget_set_sensitive(GTK_WIDGET(app->suggestions), !busy && install == 2 && app->keyboard_saved_touch);
+    if (!status) {
+        status = install == 0 ? _("Touch keyboard is not installed") :
+            install == 1 ? _("Touch keyboard installation is incomplete") : "";
+    }
+    gtk_label_set_text(app->keyboard_status, status);
+}
+
 static void load_keyboard(SettingsApp *app)
 {
     char value[32];
     app->loading = true;
-    bool touch = read_screen_value("keyboard_backend", value, sizeof value) && !strcmp(value, "touch-ime");
-    gtk_drop_down_set_selected(app->keyboard, touch);
-    gtk_switch_set_active(app->suggestions, read_screen_int("keyboard_suggestions", 1) != 0);
-    gtk_widget_set_sensitive(GTK_WIDGET(app->suggestions), touch);
+    app->keyboard_saved_touch = read_screen_value("keyboard_backend", value, sizeof value) &&
+                                !strcmp(value, "touch-ime");
+    app->keyboard_saved_suggestions = read_screen_int("keyboard_suggestions", 1) != 0;
+    gtk_drop_down_set_selected(app->keyboard, app->keyboard_saved_touch);
+    gtk_switch_set_active(app->suggestions, app->keyboard_saved_suggestions);
+    app->keyboard_install = keyboard_check_install();
     app->loading = false;
+    keyboard_update(app, NULL);
+}
+
+static void keyboard_finish(KeyboardTask *task, const char *error, bool rollback)
+{
+    SettingsApp *app = task->app;
+    if (task->process)
+        g_object_unref(task->process);
+    app->keyboard_busy = false;
+    if (app->window) {
+        if (rollback) {
+            app->loading = true;
+            gtk_drop_down_set_selected(app->keyboard, app->keyboard_saved_touch ? 1 : 0);
+            gtk_switch_set_active(app->suggestions, app->keyboard_saved_suggestions);
+            app->loading = false;
+        }
+        keyboard_update(app, error);
+    }
+    g_application_release(app->gapp);
+    settings_free(app);
+    g_free(task);
+}
+
+static GSubprocess *keyboard_spawn(char *const argv[])
+{
+    return g_subprocess_newv((const char *const *)argv,
+        G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+}
+
+static void keyboard_apply_ready(GObject *source, GAsyncResult *result, void *data)
+{
+    KeyboardTask *task = data;
+    bool ok = g_subprocess_wait_check_finish(G_SUBPROCESS(source), result, NULL);
+    keyboard_finish(task, ok ? NULL : _("Could not apply keyboard settings"), false);
+}
+
+static void keyboard_apply_start(KeyboardTask *task)
+{
+    g_object_unref(task->process);
+    task->process = NULL;
+    char *argv[] = {KEYBOARD_BIN "thinksmart-keyboard", task->backend ? "switch" : "reload", NULL};
+    task->process = keyboard_spawn(argv);
+    if (!task->process) {
+        keyboard_finish(task, _("Could not apply keyboard settings"), false);
+        return;
+    }
+    g_subprocess_wait_check_async(task->process, NULL, keyboard_apply_ready, task);
+}
+
+static void keyboard_save_ready(GObject *source, GAsyncResult *result, void *data)
+{
+    KeyboardTask *task = data;
+    if (!g_subprocess_wait_check_finish(G_SUBPROCESS(source), result, NULL)) {
+        keyboard_finish(task, _("Could not save keyboard settings"), true);
+        return;
+    }
+    task->app->keyboard_saved_touch = task->touch;
+    task->app->keyboard_saved_suggestions = task->suggestions;
+    keyboard_apply_start(task);
 }
 
 static void keyboard_changed(GObject *object, GParamSpec *spec, gpointer data)
 {
     (void)spec;
     SettingsApp *app = data;
-    if (app->loading)
+    if (app->loading || app->keyboard_busy)
         return;
     bool backend = object == G_OBJECT(app->keyboard);
     bool touch = gtk_drop_down_get_selected(app->keyboard) == 1;
+    bool suggestions = gtk_switch_get_active(app->suggestions);
     char *argv[] = {SCREENCTL, "--set", backend ? "keyboard_backend" : "keyboard_suggestions",
-        backend ? (touch ? "touch-ime" : "stock") : (gtk_switch_get_active(app->suggestions) ? "1" : "0"), NULL};
-    int status;
-    if (!g_spawn_sync(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL, &status, NULL) ||
-        !g_spawn_check_wait_status(status, NULL)) {
-        gtk_label_set_text(app->keyboard_status, _("Could not save keyboard settings"));
-        load_keyboard(app);
+        backend ? (touch ? "touch-ime" : "stock") : (suggestions ? "1" : "0"), NULL};
+    KeyboardTask *task = g_new0(KeyboardTask, 1);
+    task->app = app;
+    task->backend = backend;
+    task->touch = touch;
+    task->suggestions = suggestions;
+    app->keyboard_busy = true;
+    keyboard_update(app, NULL);
+    g_application_hold(app->gapp);
+    app->refs++;
+    task->process = keyboard_spawn(argv);
+    if (!task->process) {
+        keyboard_finish(task, _("Could not save keyboard settings"), true);
         return;
     }
-    gtk_widget_set_sensitive(GTK_WIDGET(app->suggestions), touch);
-    gtk_label_set_text(app->keyboard_status, "");
-    char *apply[] = {KEYBOARD_BIN "thinksmart-keyboard", backend ? "switch" : "reload", NULL};
-    g_spawn_sync(NULL, apply, NULL, G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL, NULL, NULL, &status, NULL);
+    g_subprocess_wait_check_async(task->process, NULL, keyboard_save_ready, task);
 }
 
 static GtkWidget *build_keyboard_page(SettingsApp *app)
@@ -343,11 +472,6 @@ static GtkWidget *build_keyboard_page(SettingsApp *app)
     gtk_box_append(GTK_BOX(box), label_widget(_("Turn off suggestions to type letters without Pinyin conversion or English completion."), false));
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(app->keyboard_status));
     load_keyboard(app);
-    if (!g_file_test(KEYBOARD_BIN "thinksmart-ime", G_FILE_TEST_IS_EXECUTABLE)) {
-        gtk_widget_set_sensitive(GTK_WIDGET(app->keyboard), FALSE);
-        gtk_widget_set_sensitive(GTK_WIDGET(app->suggestions), FALSE);
-        gtk_label_set_text(app->keyboard_status, _("Touch keyboard is not installed"));
-    }
     g_signal_connect(app->keyboard, "notify::selected", G_CALLBACK(keyboard_changed), app);
     g_signal_connect(app->suggestions, "notify::active", G_CALLBACK(keyboard_changed), app);
     return box;
@@ -1059,6 +1183,7 @@ static void show_page(GtkApplication *gtk_app, const char *page)
     }
     app = g_new0(SettingsApp, 1);
     app->refs = 1;
+    app->gapp = G_APPLICATION(gtk_app);
     app->cancel = g_cancellable_new();
     g_object_set_data(G_OBJECT(gtk_app), "settings", app);
     GtkWidget *window;

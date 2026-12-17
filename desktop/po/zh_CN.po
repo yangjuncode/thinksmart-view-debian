@@ -36,8 +36,14 @@ msgstr "关闭后直接输入字母，不显示拼音候选和英文补全。"
 msgid "Touch keyboard is not installed"
 msgstr "未安装触屏键盘"
 
+msgid "Touch keyboard installation is incomplete"
+msgstr "触屏键盘安装不完整，请重新安装"
+
 msgid "Could not save keyboard settings"
 msgstr "无法保存键盘设置"
+
+msgid "Could not apply keyboard settings"
+msgstr "键盘设置已保存，但应用失败"
 
 msgid "Display"
 msgstr "显示"

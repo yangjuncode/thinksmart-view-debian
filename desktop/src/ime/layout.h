@@ -22,6 +22,8 @@
 #define IME_LETTER_FONT_LANDSCAPE 30
 #define IME_CANDIDATE_SPACING 16
 
+extern const char *const ime_symbol_chars[10];
+
 enum ime_key_type {
     IME_KEY_PAD = 0,
     IME_KEY_CHAR,

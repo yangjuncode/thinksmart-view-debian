@@ -192,7 +192,18 @@ static void test_layout(void)
     l.symbol_page = 1;
     ime_layout_set_mode(&l, IME_PAGE_SYMBOLS, IME_LANG_EN, IME_FIELD_NORMAL, false);
     assert(ime_layout_resize(&l, 800, 1280, false));
-    const char *syms_page1[] = {"=", "\"", "<", ">", "[", "]", "{", "}", "`", "\\", "€", "£", "¥", "¢", "§", "©", "®", "™", "°"};
+    const char *syms_page1[] = {"=", "\"", "<", ">", "[", "]", "{", "}", "`", "\\", "±", "€", "£", "¥", "¢", "§", "©", "®", "™", "°"};
+    for (size_t i = 0; i < sizeof(syms_page1) / sizeof(syms_page1[0]); i++)
+        assert(key_label(&l, syms_page1[i]));
+    for (int i = 0; i < l.nkeys; i++) {
+        if (l.keys[i].label && !strcmp(l.keys[i].label, "\\")) {
+            int matches = 0;
+            for (int j = 0; j < l.nkeys; j++)
+                if (l.keys[j].label && !strcmp(l.keys[j].label, "\\"))
+                    matches++;
+            assert(matches == 1);
+        }
+    }
     for (size_t i = 0; i < sizeof(syms_page1) / sizeof(syms_page1[0]); i++)
         assert(key_label(&l, syms_page1[i]));
     assert(key_label(&l, "1/2") && key_label(&l, "1/2")->type == IME_KEY_SYMBOL_PAGE);
@@ -368,6 +379,18 @@ static void test_policy(void)
     assert(ime_policy_tick(&p, 320) & IME_ACT_HIDE);
     assert(!ime_policy_visible(&p));
     assert(ime_policy_tick(&p, 321) == IME_ACT_NONE);
+    {
+        struct ime_policy w;
+        ime_policy_init(&w);
+        ime_policy_new_object(&w);
+        ime_policy_activate(&w, 100);
+        ime_policy_done(&w, 100);
+        ime_policy_deactivate(&w, 0xffffffb0u);
+        assert(ime_policy_timer_armed(&w));
+        assert(ime_policy_tick(&w, 0xffffffffu) == IME_ACT_NONE);
+        assert(ime_policy_tick(&w, (uint64_t)0xffffffb0u + IME_HIDE_DELAY_MS) & IME_ACT_HIDE);
+        assert(!ime_policy_visible(&w));
+    }
     act = ime_policy_done(&p, 322);
     assert(!(act & IME_ACT_SHOW) && !(act & IME_ACT_HIDE));
     assert(ime_policy_serial(&p) == 3);
@@ -758,6 +781,84 @@ static void test_touch(void)
     ime_touch_up(&t, 52, 9210);
     assert(count_type(&e, IME_TOUCH_CONFIRM) == 1);
     assert(!strcmp(e.items[e.count - 1].text, "q"));
+
+    ime_layout_set_mode(&l, IME_PAGE_LETTERS, IME_LANG_EN, IME_FIELD_NORMAL, false);
+    assert(ime_layout_resize(&l, 800, 1280, false));
+    ime_touch_init(&t, &l, collect, &e);
+    q = key_label(&l, "q");
+    w = key_label(&l, "w");
+    e.count = 0;
+    ime_touch_down(&t, 60, cx(&q->touch), cy(&q->touch), 100);
+    ime_touch_down(&t, 61, cx(&w->touch), cy(&w->touch), 101);
+    ime_touch_cancel(&t, 60);
+    assert(count_type(&e, IME_TOUCH_CONFIRM) == 0);
+    ime_touch_up(&t, 61, 110);
+    assert(count_type(&e, IME_TOUCH_CONFIRM) == 1);
+    assert(!strcmp(e.items[e.count - 1].text, "w"));
+    ime_touch_up(&t, 60, 120);
+    assert(count_type(&e, IME_TOUCH_CONFIRM) == 1);
+    assert(!ime_touch_active(&t));
+
+    e.count = 0;
+    ime_touch_down(&t, 62, cx(&q->touch), cy(&q->touch), 200);
+    ime_touch_down(&t, 63, cx(&w->touch), cy(&w->touch), 201);
+    ime_touch_up(&t, 63, 210);
+    assert(count_type(&e, IME_TOUCH_CONFIRM) == 0);
+    ime_touch_cancel(&t, 62);
+    assert(count_type(&e, IME_TOUCH_CONFIRM) == 1);
+    assert(!strcmp(e.items[e.count - 1].text, "w"));
+    ime_touch_cancel(&t, 62);
+    ime_touch_cancel(&t, 999);
+    assert(count_type(&e, IME_TOUCH_CONFIRM) == 1);
+    assert(!ime_touch_active(&t));
+
+    e.count = 0;
+    ime_touch_down(&t, 70, cx(&q->touch), cy(&q->touch), 300);
+    ime_touch_down(&t, 70, cx(&q->touch), cy(&q->touch), 301);
+    assert(count_type(&e, IME_TOUCH_HIGHLIGHT) == 1);
+    assert(count_type(&e, IME_TOUCH_PREVIEW) == 1);
+    ime_touch_up(&t, 70, 310);
+    assert(count_type(&e, IME_TOUCH_CONFIRM) == 1);
+    assert(!ime_touch_active(&t));
+
+    e.count = 0;
+    ime_touch_down(&t, 71, cx(&back->touch), cy(&back->touch), 400);
+    assert(count_type(&e, IME_TOUCH_PRESS) == 1);
+    ime_touch_tick(&t, 800);
+    assert(count_type(&e, IME_TOUCH_REPEAT) == 1);
+    ime_touch_cancel(&t, 71);
+    ime_touch_tick(&t, 2000);
+    assert(count_type(&e, IME_TOUCH_REPEAT) == 1);
+    assert(count_type(&e, IME_TOUCH_CONFIRM) == 0);
+    ime_touch_up(&t, 71, 2010);
+    assert(count_type(&e, IME_TOUCH_CONFIRM) == 0);
+    assert(!ime_touch_active(&t));
+
+    e.count = 0;
+    const uint64_t big = 0xfffffff0ull;
+    ime_touch_down(&t, 72, cx(&back->touch), cy(&back->touch), big);
+    ime_touch_tick(&t, big + 399);
+    assert(count_type(&e, IME_TOUCH_REPEAT) == 0);
+    ime_touch_tick(&t, big + 400);
+    assert(count_type(&e, IME_TOUCH_REPEAT) == 1);
+    ime_touch_tick(&t, big + 470);
+    assert(count_type(&e, IME_TOUCH_REPEAT) == 2);
+    ime_touch_tick(&t, big + 540);
+    assert(count_type(&e, IME_TOUCH_REPEAT) == 3);
+    ime_touch_up(&t, 72, big + 0x100000000ull + 10);
+    assert(count_type(&e, IME_TOUCH_CONFIRM) == 0);
+    assert(!ime_touch_active(&t));
+
+    e.count = 0;
+    ime_touch_down(&t, 73, cx(&q->touch), cy(&q->touch), 100);
+    ime_touch_up(&t, 73, 110);
+    assert(count_type(&e, IME_TOUCH_CONFIRM) == 1);
+    ime_touch_down(&t, 73, cx(&w->touch), cy(&w->touch), 120);
+    ime_touch_cancel(&t, 73);
+    assert(count_type(&e, IME_TOUCH_CONFIRM) == 1);
+    assert(!ime_touch_active(&t));
+    ime_touch_up(&t, 73, 130);
+    assert(count_type(&e, IME_TOUCH_CONFIRM) == 1);
 }
 
 int main(void)

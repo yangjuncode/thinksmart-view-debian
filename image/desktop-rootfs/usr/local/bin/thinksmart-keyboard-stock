@@ -4,8 +4,8 @@ set -eu
 cmd=${1:-toggle}
 rt=${XDG_RUNTIME_DIR:-/run/user/0}
 display=${WAYLAND_DISPLAY:-wayland-0}
-d=$(printf '%s' "$display" | tr -c 'A-Za-z0-9_.-' '_')
-s=$(printf '%s' "${THINKSMART_SEAT:-seat0}" | tr -c 'A-Za-z0-9' '_')
+d=$(printf '%s' "$display" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '_')
+s=$(printf '%s' "${THINKSMART_SEAT:-seat0}" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '_')
 visible=$rt/ime-$d-$s.stock-visible
 exec 8>"$rt/ime-$d-$s.stock-lock"
 flock 8

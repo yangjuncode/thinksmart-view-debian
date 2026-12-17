@@ -76,6 +76,15 @@
 
 2026-12-17 在 tsbuild 独立工作目录构建 Mobile 桌面镜像，复用现有 Shell 和已校验的引擎库，重新编译 IME、设置和配置程序。`DESKTOP=1 DESKTOP_SHELL=mobile`，未显式传入后端；`bash image/build.sh /src/build/ime/formal/clean.env` 返回 `VERIFY OK`。镜像内通过 QEMU 验证 ABI、英文补全与原文提交、切回中文选词，以及 `thinksmart-screen --list` 的 `keyboard_backend=touch-ime`、`keyboard_suggestions=1`。无 Wi-Fi、SSH 公钥或 root 密码预置。宿主机 `build/out/touch-ime-20261217/` 中 `sha256sum -c thinksmart-debian-20261217.img.sha256` 对 `.img` 和 `.img.gz` 均通过。未刷机启动，未验证远程 CI。
 
+## 2026-12-18 · 审核修复回归
+
+- 临时 Wayland 套接字复现了相对显示名下切换原版时标记缺失的问题。`image/test-keyboard-config.sh` 覆盖相对和绝对显示路径、过期标记、切回新版后隐藏启动、启动失败回退和重载失败。配置读取支持等号两侧空白及 CRLF。
+- `desktop/tests/ime/run.sh` 覆盖跨越 32 位毫秒边界的隐藏与退格连发、单触点取消、控制路径长度和缺少符号时的动态库释放。第二页重复的反斜杠改为 `±`。主机和 ARM64 的 XKB 测试均能从虚拟键码还原 `±€£¥¢§©®™°`。
+- 在主机临时搭建的 `libwayland-server` 会话中，新前端隐藏启动并报告就绪。连接后不发送命令的客户端在 100 ms 后收到 EOF。随后分段发送 `status` 得到 `hidden ready`，分段发送 `quit` 后前端正常退出。ARM64 引擎在新建和复用目录下都能从 `hel` 和 `nihao` 查到 `hello` 和“你好”。
+- Mobile 镜像构建返回 `VERIFY OK`，默认 `touch-ime` 且开启联想。宿主机 `build/out/touch-ime-review-20261218/` 中的原始镜像和压缩包均通过 SHA-256 校验。构建容器采用 UTC，文件名仍含 `20261217`。只读比对确认镜像内的 IME、控制程序、设置程序、屏幕配置程序、中文翻译及三个键盘脚本与打包输入一致。旧镜像保留在原目录。
+
+本轮未更新 81 或刷机。设置页异步切换、自动弹出、敏感字段的符号输入和触屏翻页仍待实机复测。
+
 ## 物理触屏对照方法
 
 在相同桌面、方向和缩放下轮换 `stock` 与 `touch-ime`。每轮使用五条相同的合成短句，共 215 个目标字符。只在末尾输入和退格，误触后用退格纠正，误改中间文字时重试本句。每个位置保留首次输入值，用最小编辑距离对齐目标，分别统计替换、遗漏、连续重复和其他插入。首击错误率为四类合计除以目标字符数，另报退格次数和最终编辑距离。每句从首次编辑计时至确认，耗时含纠错。手指抖动、屏幕边缘与底部遮挡需由操作者现场评价。自动输入结果单独记录。

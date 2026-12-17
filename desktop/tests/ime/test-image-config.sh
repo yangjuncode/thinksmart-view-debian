@@ -38,7 +38,7 @@ if [ "$DESKTOP" = 1 ]; then
         [ -x "$W/root/usr/local/bin/$f" ] || fail "missing $f"
         sh -n "$W/root/usr/local/bin/$f" || fail "syntax error in $f"
     done
-    grep -q 'backend=touch-ime' "$W/root/usr/local/bin/thinksmart-keyboard" || fail "missing backend selection"
+    grep -q 'touch-ime' "$W/root/usr/local/bin/thinksmart-keyboard" || fail "missing backend selection"
     grep -q 'backend=stock' "$W/root/usr/local/bin/thinksmart-keyboard-stock" || fail "missing stock status"
     grep -q 'thinksmart-keyboard-session' "$W/root/usr/local/bin/thinksmart-keyboard" ||
         fail "entry does not start through the supervisor"

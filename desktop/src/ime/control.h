@@ -3,16 +3,15 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/un.h>
 
 #define IME_CONTROL_TIMEOUT_MS 100
-#define IME_RUN_DIR_SIZE 96
 
 struct ime_control {
     int lock_fd;
     int listen_fd;
-    char dir[IME_RUN_DIR_SIZE];
-    char socket_path[108];
-    char lock_path[108];
+    char socket_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    char lock_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
     bool owner;
 };
 

@@ -7,8 +7,10 @@
 #include <unistd.h>
 
 #define API(X) X(abi_version) X(prepare_runtime) X(string_free) X(session_new) X(session_free) \
-    X(key_char) X(state_get) X(candidate_get) X(select) X(command) X(reset_context) X(set_int)
+    X(key_char) X(state_get) X(candidate_get) X(select) X(command) X(reset_context) X(set_int) \
+    X(flush_learning)
 struct engine {
+    void *handle;
     msime_engine_session *session;
 #define MEMBER(name) __typeof__(&msime_engine_##name) name;
     API(MEMBER)
@@ -31,15 +33,18 @@ static bool safe_path(const char *s)
     return true;
 }
 
+typedef struct engine engine;
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(engine, engine_close)
+
 struct engine *engine_open(const char *library, const char *resources, const char *user, const char *cache)
 {
     if (!safe_path(library) || !safe_path(resources) || !safe_path(user) || !safe_path(cache))
         return NULL;
-    void *handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
-    if (!handle)
+    g_autoptr(engine) e = g_new0(engine, 1);
+    e->handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+    if (!e->handle)
         return NULL;
-    g_autofree struct engine *e = g_new0(struct engine, 1);
-#define BIND(name) if (!(e->name = dlsym(handle, "msime_engine_" #name))) return NULL;
+#define BIND(name) if (!(e->name = dlsym(e->handle, "msime_engine_" #name))) return NULL;
     API(BIND)
     uint32_t abi = e->abi_version();
     if ((abi >> 16) != MSIME_ENGINE_ABI_MAJOR || (abi & 65535) < MSIME_ENGINE_ABI_MINOR ||
@@ -55,8 +60,17 @@ struct engine *engine_open(const char *library, const char *resources, const cha
         .user_data = {user, strlen(user)}, .cache = {cache, strlen(cache)}};
     const char id[] = "dict-v2_0_41";
     char *dir = NULL;
-    if (e->prepare_runtime(&paths, id, sizeof id - 1, &dir))
+    if (e->prepare_runtime(&paths, id, sizeof id - 1, &dir)) {
+        if (dir)
+            e->string_free(dir);
         return NULL;
+    }
+    if (!dir)
+        return NULL;
+    if (!safe_path(dir)) {
+        e->string_free(dir);
+        return NULL;
+    }
     g_autofree char *json = g_strdup_printf("{\"version\":1,\"scheme\":\"quanpin\",\"learning\":false,"
         "\"personal_context\":false,\"enabled_schemes\":[\"quanpin\"],\"paths\":{\"resources\":\"%s\","
         "\"user_data\":\"%s\",\"cache\":\"%s\",\"dictionaries\":\"%s\"}}", resources, user, cache, dir);
@@ -109,8 +123,13 @@ void engine_run(struct engine *e, struct result *out)
 
 void engine_close(struct engine *e)
 {
-    if (e) {
+    if (!e)
+        return;
+    if (e->session) {
         e->session_free(e->session);
-        g_free(e);
+        e->flush_learning(MSIME_ENGINE_FLUSH_STOP_THREAD);
     }
+    if (e->handle)
+        dlclose(e->handle);
+    g_free(e);
 }

@@ -416,10 +416,11 @@ static int write_config_pair(const char *key, const char *value, bool notify)
         fprintf(stderr, "invalid screen configuration: %s=%s\n", key, value ? value : "");
         return 2;
     }
-    config_defaults(&check);
-    config_apply_pair(&check, key, value);
-    config_sanitize(&check);
-
+    if (!field) {
+        config_defaults(&check);
+        config_apply_pair(&check, key, value);
+        config_sanitize(&check);
+    }
     /* Settings controls are written asynchronously as independent key/value pairs. Serialize the
        read-modify-write cycle so simultaneous writes cannot lose each other's keys. */
     lock_fd = open(CONFIG_LOCK_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
@@ -1404,11 +1405,20 @@ static int cli_get(const char *key)
         if (file) {
             char line[512];
             while (fgets(line, sizeof line, file)) {
-                line[strcspn(line, "\n")] = 0;
-                if (backend && !strncmp(line, "backend=", 8))
-                    enabled = !strcmp(line, "backend=touch-ime");
-                if (!backend && !strncmp(line, "suggestions=", 12))
-                    enabled = !strcmp(line, "suggestions=1");
+                char *eq;
+                trim(line);
+                if (!*line || *line == '#')
+                    continue;
+                eq = strchr(line, '=');
+                if (!eq)
+                    continue;
+                *eq++ = '\0';
+                trim(line);
+                trim(eq);
+                if (backend && !strcmp(line, "backend"))
+                    enabled = !strcmp(eq, "touch-ime");
+                else if (!backend && !strcmp(line, "suggestions"))
+                    enabled = !strcmp(eq, "1");
             }
             fclose(file);
         }

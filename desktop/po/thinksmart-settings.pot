@@ -39,7 +39,13 @@ msgstr ""
 msgid "Touch keyboard is not installed"
 msgstr ""
 
+msgid "Touch keyboard installation is incomplete"
+msgstr ""
+
 msgid "Could not save keyboard settings"
+msgstr ""
+
+msgid "Could not apply keyboard settings"
 msgstr ""
 
 msgid "Display"

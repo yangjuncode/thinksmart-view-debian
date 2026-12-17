@@ -26,6 +26,7 @@
 #include "os-compatibility.h"
 #include "control.h"
 #include "composition.h"
+#include "keymap.h"
 
 struct app {
     struct wl_display *display;
@@ -63,7 +64,11 @@ struct app {
     bool ready;
     struct ime_control control;
     int control_fd;
+    uint64_t control_deadline;
+    char control_buf[256];
+    size_t control_len;
     bool run;
+
 #ifdef IME_FRAME_TEST
     bool frame_wait, frame_pending_draw;
     int64_t frame_start;
@@ -74,6 +79,7 @@ struct app {
 static struct app app;
 
 static void surf_release_buffer(struct app *a);
+static void pointer_cancel(void);
 
 static void buffer_release(void *data, struct wl_buffer *buffer)
 {
@@ -84,11 +90,11 @@ static void buffer_release(void *data, struct wl_buffer *buffer)
 
 static const struct wl_buffer_listener buffer_listener = {buffer_release};
 
-static uint32_t now_ms(void)
+static uint64_t now_ms(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
 static void surf_release_buffer(struct app *a)
@@ -166,8 +172,8 @@ static void vk_send_keycode(uint32_t code)
 {
     if (!app.vkbd)
         return;
-    zwp_virtual_keyboard_v1_key(app.vkbd, now_ms(), code, WL_KEYBOARD_KEY_STATE_PRESSED);
-    zwp_virtual_keyboard_v1_key(app.vkbd, now_ms(), code, WL_KEYBOARD_KEY_STATE_RELEASED);
+    zwp_virtual_keyboard_v1_key(app.vkbd, (uint32_t)now_ms(), code, WL_KEYBOARD_KEY_STATE_PRESSED);
+    zwp_virtual_keyboard_v1_key(app.vkbd, (uint32_t)now_ms(), code, WL_KEYBOARD_KEY_STATE_RELEASED);
 }
 
 static uint32_t evdev_keycode(uint32_t ascii)
@@ -243,19 +249,30 @@ static void vk_send_text(const char *text, bool shift)
 {
     if (!text)
         return;
-    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
-        if (*p < 0x20 || *p >= 0x7f)
-            continue;
-        uint32_t code = evdev_keycode(*p);
-        if (!code)
-            continue;
-        uint32_t mods = (shift || evdev_needs_shift(*p)) ? 1 : 0;
-        if (app.vkbd) {
-            zwp_virtual_keyboard_v1_modifiers(app.vkbd, mods, 0, 0, 0);
-            zwp_virtual_keyboard_v1_key(app.vkbd, now_ms(), code, WL_KEYBOARD_KEY_STATE_PRESSED);
-            zwp_virtual_keyboard_v1_key(app.vkbd, now_ms(), code, WL_KEYBOARD_KEY_STATE_RELEASED);
-            zwp_virtual_keyboard_v1_modifiers(app.vkbd, 0, 0, 0, 0);
+    for (const char *p = text; *p;) {
+        const char *next = g_utf8_next_char(p);
+        uint32_t unicode = g_utf8_get_char(p);
+        if (unicode < 0x80) {
+            uint32_t code = evdev_keycode(unicode);
+            if (code) {
+                uint32_t mods = (shift || evdev_needs_shift(unicode)) ? 1 : 0;
+                if (app.vkbd) {
+                    zwp_virtual_keyboard_v1_modifiers(app.vkbd, mods, 0, 0, 0);
+                    vk_send_keycode(code);
+                    zwp_virtual_keyboard_v1_modifiers(app.vkbd, 0, 0, 0, 0);
+                }
+            }
+        } else {
+            uint32_t code = ime_keymap_symbol_code(unicode);
+            if (code) {
+                if (app.vkbd) {
+                    zwp_virtual_keyboard_v1_modifiers(app.vkbd, 0, 0, 0, 0);
+                    vk_send_keycode(code);
+                    zwp_virtual_keyboard_v1_modifiers(app.vkbd, 0, 0, 0, 0);
+                }
+            }
         }
+        p = next;
     }
 }
 
@@ -357,9 +374,13 @@ static void load_suggestions(void)
     if (file) {
         char line[512];
         while (fgets(line, sizeof line, file)) {
-            line[strcspn(line, "\n")] = 0;
-            if (!strncmp(line, "suggestions=", 12))
-                enabled = !strcmp(line, "suggestions=1");
+            char *s = g_strstrip(line);
+            char *eq = strchr(s, '=');
+            if (!*s || *s == '#' || !eq)
+                continue;
+            *eq++ = 0;
+            if (!strcmp(g_strstrip(s), "suggestions"))
+                enabled = !strcmp(g_strstrip(eq), "1");
         }
         fclose(file);
     }
@@ -603,6 +624,9 @@ static bool show_surface(struct app *a)
 
 static void hide_surface(struct app *a)
 {
+    ime_touch_cancel_all(&a->touch);
+    pointer_cancel();
+    a->dirty = false;
     surf_release_buffer(a);
     if (a->layer) {
         zwlr_layer_surface_v1_destroy(a->layer);
@@ -621,36 +645,20 @@ static bool upload_keymap(struct app *a)
 {
     if (!a->vkbd)
         return false;
-    struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-    if (!ctx)
-        return false;
-    struct xkb_rule_names names = {.rules = "evdev", .model = "pc105", .layout = "us",
-                                   .variant = "", .options = ""};
-    struct xkb_keymap *km = xkb_keymap_new_from_names(ctx, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
-    if (!km) {
-        xkb_context_unref(ctx);
-        return false;
-    }
-    char *text = xkb_keymap_get_as_string(km, XKB_KEYMAP_FORMAT_TEXT_V1);
-    xkb_keymap_unref(km);
-    xkb_context_unref(ctx);
+    g_autofree char *text = ime_keymap_compile_xkb();
     if (!text)
         return false;
     size_t size = strlen(text) + 1;
     int fd = os_create_anonymous_file((off_t)size);
-    if (fd < 0) {
-        free(text);
+    if (fd < 0)
         return false;
-    }
     void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (ptr == MAP_FAILED) {
         close(fd);
-        free(text);
         return false;
     }
     memcpy(ptr, text, size);
     munmap(ptr, size);
-    free(text);
     zwp_virtual_keyboard_v1_keymap(a->vkbd, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, (uint32_t)size);
     close(fd);
     return true;
@@ -846,6 +854,17 @@ static const struct zwlr_layer_surface_v1_listener layer_listener = {
     .closed = layer_closed,
 };
 
+static void pointer_cancel(void)
+{
+    if (app.pointer_pressed) {
+        ime_touch_cancel(&app.touch, IME_TOUCH_POINTER_ID);
+        app.pointer_pressed = false;
+        app.dirty = true;
+    }
+    app.pointer_pressed = false;
+    app.pointer_surface = NULL;
+}
+
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial,
                           struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y)
 {
@@ -859,7 +878,7 @@ static void pointer_leave(void *data, struct wl_pointer *p, uint32_t serial,
                           struct wl_surface *surface)
 {
     (void)data; (void)serial; (void)p; (void)surface;
-    app.pointer_surface = NULL;
+    pointer_cancel();
 }
 
 static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time, wl_fixed_t x,
@@ -868,20 +887,27 @@ static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time, wl_f
     (void)data; (void)p; (void)time;
     app.pointer_x = (uint32_t)wl_fixed_to_int(x);
     app.pointer_y = (uint32_t)wl_fixed_to_int(y);
-    if (app.pointer_pressed)
-        ime_touch_motion(&app.touch, 1000, (int)app.pointer_x, (int)app.pointer_y, now_ms());
+    if (app.pointer_pressed && app.pointer_surface && app.pointer_surface == app.surface)
+        ime_touch_motion(&app.touch, IME_TOUCH_POINTER_ID, (int)app.pointer_x, (int)app.pointer_y,
+                         now_ms());
 }
 
 static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, uint32_t time,
                            uint32_t button, uint32_t state)
 {
-    (void)data; (void)p; (void)serial; (void)time; (void)button;
+    (void)data; (void)p; (void)serial; (void)time;
+    if (button != BTN_LEFT)
+        return;
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        if (app.pointer_pressed || !app.pointer_surface || app.pointer_surface != app.surface)
+            return;
         app.pointer_pressed = true;
-        ime_touch_down(&app.touch, 1000, (int)app.pointer_x, (int)app.pointer_y, now_ms());
-    } else if (app.pointer_pressed) {
+        ime_touch_down(&app.touch, IME_TOUCH_POINTER_ID, (int)app.pointer_x, (int)app.pointer_y,
+                       now_ms());
+    } else if (state == WL_POINTER_BUTTON_STATE_RELEASED && app.pointer_pressed) {
         app.pointer_pressed = false;
-        ime_touch_up(&app.touch, 1000, now_ms());
+        if (app.pointer_surface && app.pointer_surface == app.surface)
+            ime_touch_up(&app.touch, IME_TOUCH_POINTER_ID, now_ms());
     }
 }
 
@@ -911,13 +937,17 @@ static const struct wl_pointer_listener pointer_listener = {
 static void touch_down(void *data, struct wl_touch *t, uint32_t serial, uint32_t time,
                        struct wl_surface *surface, int32_t id, wl_fixed_t x, wl_fixed_t y)
 {
-    (void)data; (void)t; (void)serial; (void)time; (void)surface;
+    (void)data; (void)t; (void)serial; (void)time;
+    if (id == IME_TOUCH_POINTER_ID || !app.surface || surface != app.surface)
+        return;
     ime_touch_down(&app.touch, id, wl_fixed_to_int(x), wl_fixed_to_int(y), now_ms());
 }
 
 static void touch_up(void *data, struct wl_touch *t, uint32_t serial, uint32_t time, int32_t id)
 {
     (void)data; (void)t; (void)serial; (void)time;
+    if (id == IME_TOUCH_POINTER_ID)
+        return;
     ime_touch_up(&app.touch, id, now_ms());
 }
 
@@ -925,6 +955,8 @@ static void touch_motion(void *data, struct wl_touch *t, uint32_t time, int32_t 
                          wl_fixed_t y)
 {
     (void)data; (void)t; (void)time;
+    if (id == IME_TOUCH_POINTER_ID)
+        return;
     ime_touch_motion(&app.touch, id, wl_fixed_to_int(x), wl_fixed_to_int(y), now_ms());
 }
 
@@ -934,6 +966,8 @@ static void touch_cancel(void *data, struct wl_touch *t)
 {
     (void)data; (void)t;
     ime_touch_cancel_all(&app.touch);
+    app.pointer_pressed = false;
+    app.dirty = true;
 }
 
 static void touch_shape(void *data, struct wl_touch *t, int32_t id, wl_fixed_t major,
@@ -967,6 +1001,11 @@ static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps)
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !app.pointer) {
         app.pointer = wl_seat_get_pointer(seat);
         wl_pointer_add_listener(app.pointer, &pointer_listener, NULL);
+    }
+    if (!(caps & WL_SEAT_CAPABILITY_POINTER) && app.pointer) {
+        pointer_cancel();
+        wl_pointer_destroy(app.pointer);
+        app.pointer = NULL;
     }
 }
 
@@ -1057,38 +1096,61 @@ static void on_touch_event(void *user, const struct ime_touch_event *ev)
     app.dirty = true;
 }
 
+static void control_close(void);
 static void control_send(const char *msg)
 {
     if (app.control_fd < 0 || !msg)
         return;
     ssize_t n = write(app.control_fd, msg, strlen(msg));
     (void)n;
-    close(app.control_fd);
+    control_close();
+}
+
+static void control_close(void)
+{
+    if (app.control_fd >= 0)
+        close(app.control_fd);
     app.control_fd = -1;
+    app.control_deadline = 0;
+    app.control_len = 0;
 }
 
 static void handle_control(void)
 {
     if (app.control_fd < 0)
         return;
-    char buf[256];
-    ssize_t n = read(app.control_fd, buf, sizeof buf - 1);
+    if (app.control_deadline && now_ms() >= app.control_deadline) {
+        control_close();
+        return;
+    }
+    ssize_t n = read(app.control_fd, app.control_buf + app.control_len,
+                     sizeof app.control_buf - 1 - app.control_len);
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
         return;
     if (n <= 0) {
-        close(app.control_fd);
-        app.control_fd = -1;
+        control_close();
         return;
     }
-    buf[n] = 0;
-    char *nl = strchr(buf, '\n');
-    if (nl)
-        *nl = 0;
-    if (!strcmp(buf, "toggle") || !strcmp(buf, "show") || !strcmp(buf, "hide")) {
+    app.control_len += (size_t)n;
+    app.control_buf[app.control_len] = 0;
+    char *newline = strchr(app.control_buf, '\n');
+    if (!newline) {
+        if (app.control_len >= sizeof app.control_buf - 1)
+            control_close();
+        return;
+    }
+    *newline = 0;
+    char *start = g_strstrip(app.control_buf);
+    app.control_len = 0;
+    if (!*start) {
+        control_send("unknown\n");
+        return;
+    }
+    if (!strcmp(start, "toggle") || !strcmp(start, "show") || !strcmp(start, "hide")) {
         uint32_t act;
-        if (!strcmp(buf, "show")) {
+        if (!strcmp(start, "show")) {
             act = ime_policy_visible(&app.policy) ? 0 : ime_policy_manual_open(&app.policy, now_ms());
-        } else if (!strcmp(buf, "hide")) {
+        } else if (!strcmp(start, "hide")) {
             if (!ime_policy_visible(&app.policy)) {
                 control_send("already\n");
                 return;
@@ -1098,19 +1160,18 @@ static void handle_control(void)
             act = ime_policy_toggle(&app.policy, now_ms());
         }
         policy_actions(act);
-        refresh_layout(&app);
         control_send(ime_policy_visible(&app.policy) ? "visible\n" : "hidden\n");
-    } else if (!strcmp(buf, "status")) {
+    } else if (!strcmp(start, "status")) {
         char out[96];
         snprintf(out, sizeof out, "%s %s\n", ime_policy_visible(&app.policy) ? "visible" : "hidden",
                  app.ready ? "ready" : "starting");
         control_send(out);
-    } else if (!strcmp(buf, "reload")) {
+    } else if (!strcmp(start, "reload")) {
         load_suggestions();
         policy_actions(IME_ACT_CLEAR_PREEDIT | IME_ACT_CLEAR_LOCAL | IME_ACT_CANCEL_TOUCHES | IME_ACT_LAYOUT);
         app.dirty = true;
         control_send("ok\n");
-    } else if (!strcmp(buf, "quit")) {
+    } else if (!strcmp(start, "quit")) {
         control_send("bye\n");
         app.run = false;
     } else {
@@ -1217,14 +1278,16 @@ static void draw_layout(struct app *a)
             pango_cairo_show_layout(ds->cairo, ds->layout);
             cairo_restore(ds->cairo);
         } else if (a->comp.loading) {
-            l->preedit.w = l->font_px * 5 + l->candidate_font_px;
-            l->cand_area.x = l->preedit.x + l->preedit.w + IME_CANDIDATE_SPACING / 2;
-            l->cand_area.w = l->width - l->margin - l->cand_area.x;
             cairo_save(ds->cairo);
             pango_layout_set_font_description(ds->layout, fn);
+            pango_layout_set_width(ds->layout, -1);
+            pango_layout_set_height(ds->layout, -1);
+            pango_layout_set_ellipsize(ds->layout, PANGO_ELLIPSIZE_NONE);
             pango_layout_set_text(ds->layout, "载入中", -1);
+            int th = 0;
+            pango_layout_get_pixel_size(ds->layout, NULL, &th);
             cairo_set_source_rgba(ds->cairo, 0.72, 0.76, 0.80, 1.0);
-            cairo_move_to(ds->cairo, l->preedit.x + 6, l->preedit.y + 8);
+            cairo_move_to(ds->cairo, l->preedit.x + 6, l->preedit.y + (l->bar_h - th) / 2);
             pango_cairo_show_layout(ds->cairo, ds->layout);
             cairo_restore(ds->cairo);
         }
@@ -1289,10 +1352,8 @@ static void draw_layout(struct app *a)
 static void tick(struct app *a)
 {
     uint32_t act = ime_policy_tick(&a->policy, now_ms());
-    if (act) {
+    if (act)
         policy_actions(act);
-        refresh_layout(a);
-    }
     ime_touch_tick(&a->touch, now_ms());
     composition_load(&a->comp, &a->policy);
     if (a->comp.sent != a->comp.received && g_get_monotonic_time() < a->redraw_after)
@@ -1348,8 +1409,7 @@ static void cleanup(void)
         wl_registry_destroy(app.registry);
     if (app.display)
         wl_display_disconnect(app.display);
-    if (app.control_fd >= 0)
-        close(app.control_fd);
+    control_close();
     ime_control_close(&app.control);
     free(app.surf.ctx);
     app.surf.ctx = NULL;
@@ -1381,11 +1441,15 @@ int main(int argc, char **argv)
     app.probe = probe;
     if (!ime_control_init(&app.control, NULL, getenv("WAYLAND_DISPLAY"),
                           getenv("THINKSMART_SEAT"))) {
-        fprintf(stderr, "another instance holds the session lock\n");
-        return 3;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            fprintf(stderr, "another instance holds the session lock\n");
+            return 3;
+        }
+        perror("control init");
+        return 1;
     }
     if (ime_control_listen(&app.control) < 0) {
-        fprintf(stderr, "cannot listen on control socket\n");
+        perror("control listen");
         cleanup();
         return 1;
     }
@@ -1408,7 +1472,11 @@ int main(int argc, char **argv)
     ime_touch_init(&app.touch, &app.layout, on_touch_event, NULL);
     app.registry = wl_display_get_registry(app.display);
     wl_registry_add_listener(app.registry, &registry_listener, NULL);
-    wl_display_roundtrip(app.display);
+    if (wl_display_roundtrip(app.display) < 0) {
+        fprintf(stderr, "wayland registry roundtrip failed\n");
+        cleanup();
+        return 4;
+    }
     if (!app.compositor || !app.shm || !app.layer_shell || !app.seat) {
         fprintf(stderr, "missing wayland globals\n");
         cleanup();
@@ -1427,43 +1495,107 @@ int main(int argc, char **argv)
         return 1;
     }
     setup_im();
-    wl_display_roundtrip(app.display);
+    if (wl_display_roundtrip(app.display) < 0) {
+        fprintf(stderr, "wayland setup roundtrip failed\n");
+        cleanup();
+        return 4;
+    }
     app.ready = true;
     if (!hidden) {
         uint32_t act = ime_policy_manual_open(&app.policy, now_ms());
         policy_actions(act);
-        refresh_layout(&app);
     }
     signal(SIGPIPE, SIG_IGN);
     struct pollfd fds[4];
     app.run = true;
     int exit_code = 0;
+    int wlfd = wl_display_get_fd(app.display);
     while (app.run) {
         tick(&app);
-        wl_display_flush(app.display);
+        while (wl_display_prepare_read(app.display) != 0) {
+            if (wl_display_dispatch_pending(app.display) < 0) {
+                exit_code = 4;
+                app.run = false;
+                break;
+            }
+            tick(&app);
+        }
+        if (!app.run)
+            break;
+        bool want_write = false;
+        if (wl_display_flush(app.display) < 0) {
+            if (errno != EAGAIN) {
+                wl_display_cancel_read(app.display);
+                exit_code = 4;
+                break;
+            }
+            want_write = true;
+        }
         int timeout = app.redraw_after ? 5 : need_timer() ? 16 : -1;
-        fds[0] = (struct pollfd){.fd = wl_display_get_fd(app.display), .events = POLLIN};
+        if (app.control_fd >= 0) {
+            uint64_t now = now_ms();
+            int remain = app.control_deadline > now ? (int)(app.control_deadline - now) : 0;
+            if (timeout < 0 || remain < timeout)
+                timeout = remain;
+            if (remain == 0) {
+                control_close();
+                timeout = app.redraw_after ? 5 : need_timer() ? 16 : -1;
+            }
+        }
+        fds[0] = (struct pollfd){.fd = wlfd,
+                                 .events = POLLIN | (want_write ? POLLOUT : 0)};
         fds[1] = (struct pollfd){.fd = app.control.listen_fd, .events = POLLIN};
         fds[2] = (struct pollfd){.fd = app.comp.worker ? worker_fd(app.comp.worker) : -1,
                                  .events = POLLIN};
         fds[3] = (struct pollfd){.fd = app.control_fd, .events = POLLIN};
         int r = poll(fds, 4, timeout);
-        if (r < 0 && errno == EINTR)
+        if (r < 0 && errno == EINTR) {
+            wl_display_cancel_read(app.display);
             continue;
-        if (fds[0].revents & POLLIN) {
-            if (wl_display_dispatch(app.display) < 0) {
+        }
+        if (r < 0) {
+            wl_display_cancel_read(app.display);
+            exit_code = 4;
+            break;
+        }
+        if (r > 0 && (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL))) {
+            wl_display_cancel_read(app.display);
+            exit_code = 4;
+            break;
+        }
+        if (r > 0 && (fds[0].revents & POLLIN)) {
+            if (wl_display_read_events(app.display) < 0) {
                 exit_code = 4;
                 break;
             }
+        } else {
+            wl_display_cancel_read(app.display);
         }
-        if (fds[0].revents & (POLLERR | POLLHUP)) {
+        if (wl_display_dispatch_pending(app.display) < 0) {
+            exit_code = 4;
+            break;
+        }
+        if (r == 0) {
+            if (app.control_fd >= 0 && now_ms() >= app.control_deadline)
+                control_close();
+            continue;
+        }
+        if (fds[3].fd >= 0 &&
+            (fds[3].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)))
+            handle_control();
+        if (app.control_fd >= 0 && now_ms() >= app.control_deadline)
+            control_close();
+        if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
             exit_code = 4;
             break;
         }
         while (fds[1].revents & POLLIN) {
             int c = ime_control_accept(&app.control);
-            if (c < 0)
+            if (c < 0) {
+                if (errno == EINTR)
+                    continue;
                 break;
+            }
             if (app.control_fd >= 0) {
                 ssize_t w = write(c, "busy\n", 5);
                 (void)w;
@@ -1471,11 +1603,11 @@ int main(int argc, char **argv)
                 continue;
             }
             app.control_fd = c;
+            app.control_len = 0;
+            app.control_deadline = now_ms() + IME_CONTROL_TIMEOUT_MS;
             handle_control();
             break;
         }
-        if (fds[3].fd >= 0 && (fds[3].revents & POLLIN))
-            handle_control();
         if (fds[2].fd >= 0 && (fds[2].revents & POLLIN)) {
             drain_worker(&app);
             tick(&app);

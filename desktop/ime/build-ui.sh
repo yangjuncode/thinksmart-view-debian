@@ -35,7 +35,7 @@ if [ "${IME_FRAME_TEST:-0}" = 1 ]; then
 fi
 PKG=$("$PKG_CONFIG" --cflags --libs wayland-client pangocairo xkbcommon glib-2.0)
 "$CC" "${CFLAGS[@]}" -DIME_PREFIX="\"$PREFIX\"" -I"$W" -I"$REPO/desktop/src" -I"$WVKBD" \
-    "$SRC/wayland.c" "$SRC/control.c" "$SRC/layout.c" "$SRC/policy.c" "$SRC/touch.c" \
+    "$SRC/wayland.c" "$SRC/control.c" "$SRC/layout.c" "$SRC/policy.c" "$SRC/touch.c" "$SRC/keymap.c" \
     "$SRC/composition.c" "$SRC/worker.c" "$SRC/engine-msime.c" \
     "$WVKBD/drw.c" "$WVKBD/shm_open.c" "$WVKBD/os-compatibility.c" \
     "${PROTOS[@]}" -ldl -lm -o "$W/thinksmart-ime" \

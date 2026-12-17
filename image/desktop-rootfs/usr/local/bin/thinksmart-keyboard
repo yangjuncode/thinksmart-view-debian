@@ -6,28 +6,81 @@ case "$cmd" in
     toggle|show|hide|status|switch|reload) ;;
     *) echo "usage: thinksmart-keyboard [toggle|show|hide|status]" >&2; exit 2 ;;
 esac
+backend=stock
+if LC_ALL=C awk '/^[[:space:]]*backend[[:space:]]*=/ {touch=($0 ~ /^[[:space:]]*backend[[:space:]]*=[[:space:]]*touch-ime[[:space:]]*$/)} END{exit !touch}' /etc/thinksmart/keyboard.conf 2>/dev/null; then
+    backend=touch-ime
+fi
 rt=${XDG_RUNTIME_DIR:-/run/user/0}
-d=$(printf '%s' "${WAYLAND_DISPLAY:-wayland-0}" | tr -c 'A-Za-z0-9_.-' '_')
-s=$(printf '%s' "${THINKSMART_SEAT:-seat0}" | tr -c 'A-Za-z0-9' '_')
+display=${WAYLAND_DISPLAY:-wayland-0}
+d=$(printf '%s' "$display" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '_')
+s=$(printf '%s' "${THINKSMART_SEAT:-seat0}" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '_')
 key=$rt/ime-$d-$s
+case "$display" in
+    /*) socket=$display ;;
+    *) socket=$rt/$display ;;
+esac
 bin=/usr/local/bin
 ctl=$bin/thinksmart-ime-control
+socket_id() {
+    stat -Lc '%d-%i' "$socket" 2>/dev/null || true
+}
+stale_stock_marker() {
+    [ -f "$key.stock" ] || return 1
+    session=$(socket_id)
+    [ -n "$session" ] && grep -Fxq "$session" "$key.stock" && return 1
+    rm -f "$key.stock"
+    return 0
+}
+lock_held() {
+    [ -f "$key.lock" ] || return 1
+    if (exec 7<"$key.lock"; flock -n 7) 2>/dev/null; then return 1; fi
+    return 0
+}
+wait_touch() {
+    [ -x "$ctl" ] || return 1
+    "$ctl" status >/dev/null 2>&1 && return 0
+    setsid "$bin/thinksmart-keyboard-session" </dev/null >/dev/null 2>&1 &
+    i=0
+    while [ "$i" -lt 80 ]; do
+        stale_stock_marker || :
+        if [ -f "$key.stock" ] || "$ctl" status >/dev/null 2>&1; then return 0; fi
+        sleep 0.025
+        i=$((i + 1))
+    done
+    return 1
+}
 if [ "$cmd" = switch ]; then
-    "$bin/thinksmart-keyboard-stock" hide || :
-    if grep -qsx 'backend=touch-ime' /etc/thinksmart/keyboard.conf; then
+    "$bin/thinksmart-keyboard-stock" hide >/dev/null 2>&1 || :
+    if [ "$backend" = touch-ime ]; then
         rm -f "$key.stock"
-    else
-        "$ctl" quit >/dev/null 2>&1 || :
-        session=$(stat -Lc '%d-%i' "${WAYLAND_DISPLAY:-$rt/wayland-0}" 2>/dev/null || true)
-        [ -n "$session" ] && printf '%s\n' "$session" > "$key.stock"
+        wait_touch || exit 1
+        [ ! -f "$key.stock" ] || exit 1
+        exit 0
     fi
-    exit 0
+    session=$(socket_id)
+    if [ -n "$session" ]; then
+        printf '%s\n' "$session" > "$key.stock"
+    else
+        rm -f "$key.stock"
+    fi
+    i=0
+    while :; do
+        if "$ctl" quit >/dev/null 2>&1; then exit 0; fi
+        if "$ctl" status >/dev/null 2>&1; then exit 1; fi
+        lock_held || exit 0
+        i=$((i + 1))
+        [ "$i" -lt 20 ] || exit 1
+        sleep 0.025
+    done
 fi
+stale_stock_marker || :
 if [ "$cmd" = reload ]; then
-    "$ctl" reload >/dev/null 2>&1 || :
-    exit 0
+    [ "$backend" = touch-ime ] || exit 0
+    if [ -f "$key.stock" ] || [ ! -x "$ctl" ] || [ ! -x "$bin/thinksmart-ime" ]; then exit 1; fi
+    "$ctl" reload >/dev/null 2>&1
+    exit $?
 fi
-if ! grep -qsx 'backend=touch-ime' /etc/thinksmart/keyboard.conf || [ -f "$key.stock" ] ||
+if [ "$backend" != touch-ime ] || [ -f "$key.stock" ] ||
     [ ! -x "$ctl" ] || [ ! -x "$bin/thinksmart-ime" ]; then
     exec "$bin/thinksmart-keyboard-stock" "$cmd"
 fi
@@ -35,12 +88,6 @@ case "$cmd" in
     hide|status) exec "$ctl" "$cmd" ;;
 esac
 if "$ctl" status >/dev/null 2>&1; then exec "$ctl" "$cmd"; fi
-setsid "$bin/thinksmart-keyboard-session" </dev/null >/dev/null 2>&1 &
-i=0
-while [ "$i" -lt 20 ]; do
-    if [ -f "$key.stock" ]; then exec "$bin/thinksmart-keyboard-stock" show; fi
-    if "$ctl" status >/dev/null 2>&1; then exec "$ctl" show; fi
-    sleep 0.025
-    i=$((i + 1))
-done
-exit 1
+wait_touch || exit 1
+if [ -f "$key.stock" ]; then exec "$bin/thinksmart-keyboard-stock" show; fi
+exec "$ctl" show

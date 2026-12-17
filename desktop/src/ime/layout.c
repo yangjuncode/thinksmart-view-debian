@@ -15,8 +15,8 @@ static const char *const symbol_rows[][10] = {
     {"'", "@", "-", "/", "!", "?", ":", ";", "$", "^"},
     {"(", ")", "_", "*", "#", "%", "&", "+", "~", "|"},
     {"=", "\"", "<", ">", "[", "]", "{", "}", "`", "\\"},
-    {"\\", "€", "£", "¥", "¢", "§", "©", "®", "™", "°"},
 };
+const char *const ime_symbol_chars[10] = {"±", "€", "£", "¥", "¢", "§", "©", "®", "™", "°"};
 static const char *const num_rows[3][3] = {{"1", "2", "3"}, {"4", "5", "6"}, {"7", "8", "9"}};
 
 static bool sensitive_field(enum ime_field_kind field)
@@ -107,8 +107,10 @@ static void build_symbols(struct ime_layout *l)
         add_char(l, 0, c, digits[c], NULL, digits[c][0]);
     int base = l->symbol_page ? 2 : 0;
     for (int r = 0; r < 2; r++)
-        for (int c = 0; c < 10; c++)
-            add_char(l, r + 1, c, symbol_rows[base + r][c], NULL, (uint32_t)symbol_rows[base + r][c][0]);
+        for (int c = 0; c < 10; c++) {
+            const char *ch = base + r == 3 ? ime_symbol_chars[c] : symbol_rows[base + r][c];
+            add_char(l, r + 1, c, ch, NULL, (uint32_t)ch[0]);
+        }
     add_special(l, IME_KEY_LETTERS, "ABC", NULL, 0, 3, 0);
     add_special(l, IME_KEY_SYMBOL_PAGE, l->symbol_page ? "1/2" : "2/2", NULL, 0, 3, 1);
     add_char(l, 3, 2, ",", NULL, ',');

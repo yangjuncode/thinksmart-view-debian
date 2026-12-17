@@ -159,6 +159,17 @@ void ime_touch_cancel_all(struct ime_touch_state *t)
         memset(&t->slots[i], 0, sizeof(t->slots[i]));
 }
 
+void ime_touch_cancel(struct ime_touch_state *t, int32_t id)
+{
+    struct ime_touch_slot *s = slot_for(t, id, false);
+    if (!s)
+        return;
+    s->key = NULL;
+    s->repeat = false;
+    if (!s->released)
+        ime_touch_up(t, id, 0);
+}
+
 bool ime_touch_active(const struct ime_touch_state *t)
 {
     for (int i = 0; i < IME_MAX_TOUCHES; i++)
@@ -171,6 +182,9 @@ void ime_touch_down(struct ime_touch_state *t, int32_t id, int x, int y, uint64_
 {
     if (!t->layout)
         return;
+    for (int i = 0; i < IME_MAX_TOUCHES; i++)
+        if (t->slots[i].active && t->slots[i].id == id && !t->slots[i].released)
+            return;
     struct ime_touch_slot *s = slot_for(t, id, true);
     if (!s)
         return;

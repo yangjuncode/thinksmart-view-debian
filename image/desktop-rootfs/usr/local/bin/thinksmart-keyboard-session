@@ -1,11 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
-grep -qsx 'backend=touch-ime' /etc/thinksmart/keyboard.conf || exit 0
 rt=${XDG_RUNTIME_DIR:-/run/user/0}
 display=${WAYLAND_DISPLAY:-wayland-0}
-d=$(printf '%s' "$display" | tr -c 'A-Za-z0-9_.-' '_')
-s=$(printf '%s' "${THINKSMART_SEAT:-seat0}" | tr -c 'A-Za-z0-9' '_')
+d=$(printf '%s' "$display" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '_')
+s=$(printf '%s' "${THINKSMART_SEAT:-seat0}" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '_')
 key=$rt/ime-$d-$s
 case "$display" in
     /*) socket=$display ;;
@@ -13,12 +12,18 @@ case "$display" in
 esac
 [ -S "$socket" ] || exit 0
 session=$(stat -Lc '%d-%i' "$socket")
+exec 9>"$key.session.lock"
+flock -w 2 9 || exit 0
+if ! LC_ALL=C awk '/^[[:space:]]*backend[[:space:]]*=/ {touch=($0 ~ /^[[:space:]]*backend[[:space:]]*=[[:space:]]*touch-ime[[:space:]]*$/)} END{exit !touch}' /etc/thinksmart/keyboard.conf 2>/dev/null; then
+    exit 0
+fi
+[ -S "$socket" ] || exit 0
+[ "$(stat -Lc '%d-%i' "$socket" 2>/dev/null || true)" = "$session" ] || exit 0
 if [ -f "$key.stock" ]; then
     grep -Fxq "$session" "$key.stock" && exit 0
     rm -f "$key.stock"
 fi
-exec 9>"$key.session.lock"
-flock -n 9 || exit 0
+if /usr/local/bin/thinksmart-ime-control status >/dev/null 2>&1; then exit 0; fi
 rm -f "$key.visible"
 THINKSMART_IME_VISIBLE_MARKER=$key.visible /usr/local/bin/thinksmart-ime --hidden &
 child=$!
