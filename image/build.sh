@@ -261,11 +261,36 @@ case "$VENUS_PLAYBACK" in
        { echo "VENUS_PLAYBACK needs mobile desktop, Venus core, decoder and V4L2 plugin" >&2; exit 1; } ;;
     *) echo "VENUS_PLAYBACK must be 0 or 1" >&2; exit 1 ;;
 esac
+case "${VOICE_AEC-0}" in
+    0) VOICE_AEC=0 ;;
+    1) VOICE_AEC=1 ;;
+    *) echo "VOICE_AEC must be 0 or 1" >&2; exit 1 ;;
+esac
 case "${SHARED_PLAYBACK:-0}" in
     0) SHARED_PLAYBACK=0 ;;
-    1) [ "$Q6ASM" = 1 ] || { echo "SHARED_PLAYBACK needs rebuilt q6asm with patch 0003" >&2; exit 1; } ;;
+    1) if [ "$VOICE_AEC" = 1 ]; then
+           [ "$Q6ASM" = 1 ] || { echo "VOICE_AEC=1 with SHARED_PLAYBACK=1 needs the rebuilt q6asm pair" >&2; exit 1; }
+       else
+           [ "$Q6ASM" = 1 ] || { echo "SHARED_PLAYBACK needs rebuilt q6asm with patch 0003" >&2; exit 1; }
+       fi ;;
     *) echo "SHARED_PLAYBACK must be 0 or 1" >&2; exit 1 ;;
 esac
+VOICE_PACKAGES="pipewire pipewire-bin pipewire-alsa wireplumber libpipewire-0.3-modules libspa-0.2-modules
+  libwebrtc-audio-processing-1-3 dbus-user-session"
+if [ "$VOICE_AEC" = 1 ]; then
+    [ "$Q6ASM" = 1 ] || { echo "VOICE_AEC=1 needs the rebuilt q6asm and q6asm-dai pair (driver/q6asm)" >&2; exit 1; }
+    for p in 0001 0002 0003 0004 0005 0006; do
+        compgen -G "$REPO/driver/q6asm/$p-*.patch" >/dev/null || \
+            { echo "VOICE_AEC=1 needs the full q6asm patch series 0001-0006 (missing $p)" >&2; exit 1; }
+    done
+    grep -aq 'parm=volume_mode:' "$P/snd-soc-tas5782m.ko" || \
+        { echo "VOICE_AEC=1 needs the TAS5782M driver with hardware volume (volume_mode); ALLOW_OLD_TAS5782M is not accepted" >&2; exit 1; }
+    for f in thinksmart-audio-control thinksmart-audioctl; do
+        [ -x "$P/$f" ] || { echo "VOICE_AEC=1 needs $P/$f (build it with voice/Makefile)" >&2; exit 1; }
+        [ "$(od -An -tx1 -N4 "$P/$f" | tr -d ' \n')" = 7f454c46 ] || { echo "$P/$f is not an ELF file" >&2; exit 1; }
+        [ "$(od -An -tx1 -N2 -j18 "$P/$f" | tr -d ' \n')" = b700 ] || { echo "$P/$f is not an aarch64 ELF (build it for arm64)" >&2; exit 1; }
+    done
+fi
 # digital microphone codec and its DTB (optional, driver/msm8916-wcd-digital): both or neither. The codec module
 # without the DTB keeps the default 3.2 MHz; the DTB without the codec module is ignored.
 DMIC=0
@@ -284,6 +309,10 @@ if [ -s "$P/snd-soc-msm8916-digital.ko" ] && [ -s "$P/$DMIC_DTB" ]; then
     DMIC=1
 elif [ -s "$P/snd-soc-msm8916-digital.ko" ] || [ -s "$P/$DMIC_DTB" ]; then
     echo "only one of $P/snd-soc-msm8916-digital.ko and $P/$DMIC_DTB: the DMIC clock fix is installed together" >&2
+    exit 1
+fi
+if [ "$VOICE_AEC" = 1 ] && [ "$DMIC" != 1 ]; then
+    echo "VOICE_AEC=1 needs snd-soc-msm8916-digital.ko and $DMIC_DTB (driver/msm8916-wcd-digital)" >&2
     exit 1
 fi
 # Personal preseeding is optional. Empty Wi-Fi settings build a clean image that is configured later; when an SSID
@@ -363,6 +392,11 @@ if [ "$DESKTOP" = 1 ]; then
     # shellcheck disable=SC2086
     in_chroot apt-get install -y -q --no-install-recommends $DESKTOP_PACKAGES
 fi
+if [ "$VOICE_AEC" = 1 ]; then
+    step "voice enhancement (PipeWire, WirePlumber, WebRTC APM)"
+    # shellcheck disable=SC2086
+    in_chroot apt-get install -y -q --no-install-recommends --no-remove $VOICE_PACKAGES
+fi
 if [ "$WEB" = 1 ]; then
     # web layer: WPE WebKit and what apt pulls with it (bubblewrap and xdg-dbus-proxy for its sandbox, GStreamer,
     # ICU, libsoup, glib-networking, libglvnd's libgl1 for GStreamer's GL library); nothing when WEB=0
@@ -441,7 +475,24 @@ install_template() (
         while IFS= read -r -d '' f; do install_file "$f" "$R/${f#./}"; done
 )
 install_template "$FS"
-if [ "$SHARED_PLAYBACK" = 1 ]; then
+if [ "$VOICE_AEC" = 1 ]; then
+    install_template "$REPO/image/voice-rootfs"
+    install -m 0755 "$P/thinksmart-audio-control" "$R/usr/local/bin/thinksmart-audio-control"
+    install -m 0755 "$P/thinksmart-audioctl" "$R/usr/local/bin/thinksmart-audioctl"
+    mkdir -p "$R/var/lib/systemd/linger" "$R/etc/systemd/user/default.target.wants" \
+        "$R/etc/systemd/user/sockets.target.wants" "$R/etc/systemd/user/pipewire.service.wants"
+    : > "$R/var/lib/systemd/linger/root"
+    ln -sf ../../../../usr/lib/systemd/user/pipewire.service "$R/etc/systemd/user/default.target.wants/pipewire.service"
+    ln -sf ../../../../usr/lib/systemd/user/pipewire.socket "$R/etc/systemd/user/sockets.target.wants/pipewire.socket"
+    ln -sf ../../../../usr/lib/systemd/user/wireplumber.service "$R/etc/systemd/user/pipewire.service.wants/wireplumber.service"
+    ln -sf ../thinksmart-audio-control.service \
+        "$R/etc/systemd/user/default.target.wants/thinksmart-audio-control.service"
+    ln -sf ../../../../usr/lib/systemd/user/dbus.socket "$R/etc/systemd/user/sockets.target.wants/dbus.socket"
+    grep -q '^VOICE_AEC=1$' "$R/etc/default/thinksmart-audio" ||
+        printf '\n# VOICE_AEC=1 (image/build.sh): PipeWire owns playback; thinksmart-audio skips softvol\nVOICE_AEC=1\n' \
+            >> "$R/etc/default/thinksmart-audio"
+fi
+if [ "$SHARED_PLAYBACK" = 1 ] && [ "$VOICE_AEC" = 0 ]; then
     bash "$REPO/image/shared-playback.sh" > "$R/etc/asound.conf"
 fi
 if [ "$DESKTOP" = 1 ]; then
@@ -733,7 +784,11 @@ ${EXTRA:-customization: none}
 UUID: boot $BOOT_UUID  root $ROOT_UUID
 EOF
 [ "$VENUS_PLAYBACK" = 0 ] || echo "video: Venus playback overlay" >> "$R/etc/thinksmart-version"
-[ "$SHARED_PLAYBACK" = 0 ] || echo "audio: shared playback (dmix)" >> "$R/etc/thinksmart-version"
+if [ "$VOICE_AEC" = 1 ]; then
+    echo "audio: voice enhancement (VOICE_AEC=1, SHARED_PLAYBACK=$SHARED_PLAYBACK, PipeWire unified mixing, no dmix; pipewire $(in_chroot dpkg-query -W -f='${Version}' pipewire), wireplumber $(in_chroot dpkg-query -W -f='${Version}' wireplumber), webrtc-audio-processing $(in_chroot dpkg-query -W -f='${Version}' libwebrtc-audio-processing-1-3), pipewire-alsa $(in_chroot dpkg-query -W -f='${Version}' pipewire-alsa))" >> "$R/etc/thinksmart-version"
+else
+    [ "$SHARED_PLAYBACK" = 0 ] || echo "audio: shared playback (dmix)" >> "$R/etc/thinksmart-version"
+fi
 [ "$Q6ASM" = 0 ] || echo "audio: q6asm and q6asm-dai rebuilt (driver/q6asm)" >> "$R/etc/thinksmart-version"
 [ "$DMIC" = 0 ] || echo "audio: msm8916-wcd-digital rebuilt and DTB with qcom,dmic-sample-rate = 2.4 MHz (driver/msm8916-wcd-digital)" >> "$R/etc/thinksmart-version"
 [ "$CAMERA" = 0 ] || echo "camera: s5kc505a, fdt /$CAMERA_DTB and $CAMERA_CMA (extlinux.conf.nocamera: without them), libcamera $(in_chroot dpkg-query -W -f='${Version}' libcamera0.7) (trixie-backports), /dev/dma_heap for group video" >> "$R/etc/thinksmart-version"

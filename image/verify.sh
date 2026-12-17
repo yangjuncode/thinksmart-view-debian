@@ -227,7 +227,13 @@ check "msm-firmware-loader.sh" test -x "$V/usr/local/sbin/msm-firmware-loader.sh
 for f in conf.d/cd-18781y/cd-18781y.conf Lenovo/cd-18781y/HiFi.conf lib/card-init.conf lib/ctl-remap.conf; do
     check "UCM $f" test -s "$V/usr/share/alsa/ucm2/$f"
 done
-check "softvol speaker in /etc/asound.conf" grep -q 'Master Playback Volume' "$V/etc/asound.conf"
+VOICE_AEC_IMG=0
+if grep -q '^audio: voice enhancement (VOICE_AEC=1,' "$V/etc/thinksmart-version"; then
+    VOICE_AEC_IMG=1
+fi
+if [ "$VOICE_AEC_IMG" = 0 ]; then
+    check "softvol speaker in /etc/asound.conf" grep -q 'Master Playback Volume' "$V/etc/asound.conf"
+fi
 # audio stream modules: the kernel package's, or both rebuilt from driver/q6asm (playback restart fixes)
 Q=$MD/kernel/sound/soc/qcom/qdsp6
 qdep=$(grep '^kernel/sound/soc/qcom/qdsp6/q6asm-dai.ko:' "$MD/modules.dep")
@@ -253,18 +259,6 @@ else
     grep -q 'qcom,q6asm-dais' "$MD/modules.alias" && ok "modules.alias: qcom,q6asm-dais" || no "modules.alias without qcom,q6asm-dais"
 fi
 
-if grep -qxF 'audio: shared playback (dmix)' "$V/etc/thinksmart-version"; then
-    if [ "$rebuilt" = 2 ] && grep -q 'pcm "ts_shared"' "$V/etc/asound.conf" &&
-        grep -q '^pcm.ts_shared {' "$V/etc/asound.conf" && grep -q 'type dmix' "$V/etc/asound.conf" &&
-        grep -q 'capture.pcm "plughw:0,1"' "$V/etc/asound.conf"; then
-        ok "shared playback with rebuilt q6asm and direct microphone capture"
-    else
-        no "shared playback requires dmix routing and rebuilt q6asm"
-    fi
-elif grep -q 'type dmix' "$V/etc/asound.conf"; then
-    no "unexpected shared playback without image marker"
-fi
-
 # digital microphone codec and baseline DTB (driver/msm8916-wcd-digital): patched together or not at all. The
 # codec module path exists in every image; the DT property string is what distinguishes the rebuilt one.
 CODEC=$MD/kernel/sound/soc/codecs/snd-soc-msm8916-digital.ko
@@ -281,6 +275,145 @@ elif [ "$DMIC_MODULE_ACTIVE" != "$DMIC_DTB_ACTIVE" ]; then
     no "DMIC clock fix incomplete: codec module active=$DMIC_MODULE_ACTIVE, baseline DTB active=$DMIC_DTB_ACTIVE"
 else
     echo "  skip  kernel package's msm8916-wcd-digital and DTB: no DMIC clock fix (optional)"
+fi
+
+if [ "$VOICE_AEC_IMG" = 1 ]; then
+    ok "voice enhancement mode (VOICE_AEC=1) marked in /etc/thinksmart-version"
+    if grep -q 'type dmix' "$V/etc/asound.conf" || grep -q 'Master Playback Volume' "$V/etc/asound.conf" \
+        || grep -q 'type softvol' "$V/etc/asound.conf"; then
+        no "VOICE_AEC=1 image has dmix/softvol in /etc/asound.conf"
+    else
+        ok "VOICE_AEC=1: no dmix/softvol in /etc/asound.conf"
+    fi
+    for p in default speaker ts_shared; do
+        awk -v p="$p" '$0 ~ "^pcm\\.(!)?" p " *\\{" { f=1; next } f && /^}/ { exit } f' "$V/etc/asound.conf" |
+            grep -q 'type pipewire' && ok "VOICE_AEC=1: pcm.$p is type pipewire" || no "VOICE_AEC=1: pcm.$p not type pipewire"
+    done
+    ctl=$(awk '/^ctl\.!default *\{/ { f=1; next } f && /^}/ { exit } f' "$V/etc/asound.conf")
+    printf '%s\n' "$ctl" | grep -q 'type hw' && printf '%s\n' "$ctl" | grep -q 'card *"\?cd18781y"\?\b' \
+        && ok "VOICE_AEC=1: ctl.!default is the hardware mixer (Speaker Amp Master)" \
+        || no "VOICE_AEC=1: ctl.!default not the hardware mixer"
+    [ "$rebuilt" = 2 ] && ok "VOICE_AEC=1: rebuilt q6asm pair present" || no "VOICE_AEC=1: q6asm pair not rebuilt"
+    [ "$DMIC_MODULE_ACTIVE" = 1 ] && [ "$DMIC_DTB_ACTIVE" = 1 ] && ok "VOICE_AEC=1: DMIC codec and DTB pair present" \
+        || no "VOICE_AEC=1: DMIC pair missing"
+    for pkg in pipewire pipewire-bin pipewire-alsa wireplumber libpipewire-0.3-modules libspa-0.2-modules \
+               libwebrtc-audio-processing-1-3 dbus-user-session; do
+        installed "$pkg" && ok "VOICE_AEC=1: package $pkg" || no "VOICE_AEC=1: package $pkg missing"
+    done
+    check "VOICE_AEC=1: thinksmart-audio-control" test -x "$V/usr/local/bin/thinksmart-audio-control"
+    check "VOICE_AEC=1: thinksmart-audioctl" test -x "$V/usr/local/bin/thinksmart-audioctl"
+    for f in "$V/usr/local/bin/thinksmart-audio-control" "$V/usr/local/bin/thinksmart-audioctl"; do
+        [ -x "$f" ] && [ "$(od -An -tx1 -N4 "$f" | tr -d ' \n')" = 7f454c46 ] &&
+            [ "$(od -An -tx1 -N2 -j18 "$f" | tr -d ' \n')" = b700 ] \
+            && ok "VOICE_AEC=1: $(basename "$f") is an aarch64 ELF" || no "VOICE_AEC=1: $(basename "$f") not aarch64 ELF"
+    done
+    grep -q '^VOICE_AEC=1$' "$V/etc/default/thinksmart-audio" && ok "VOICE_AEC=1 in /etc/default/thinksmart-audio" \
+        || no "VOICE_AEC=1 missing in /etc/default/thinksmart-audio"
+    HW=$V/etc/pipewire/pipewire.conf.d/50-thinksmart-hw.conf
+    AE=$V/etc/pipewire/pipewire.conf.d/60-thinksmart-aec.conf
+    check "VOICE_AEC=1: PipeWire hardware config" test -s "$HW"
+    check "VOICE_AEC=1: PipeWire loopback config" test -s "$AE"
+    for n in thinksmart.hw.spk thinksmart.hw.mic; do
+        grep -q "node.name *= *$n" "$HW" && ok "PipeWire node $n" || no "PipeWire node $n missing"
+    done
+    grep -q 'api.alsa.path *= *"hw:cd18781y,0"' "$HW" && grep -q 'api.alsa.path *= *"hw:cd18781y,1"' "$HW" \
+        && ok "PipeWire physical nodes pinned to hw:cd18781y,0 / hw:cd18781y,1" || no "PipeWire physical nodes not pinned"
+    ! grep -q 'node.virtual' "$HW" && ok "PipeWire physical nodes are not virtual" || no "node.virtual in 50-thinksmart-hw.conf"
+    ! grep -q 'thinksmart.aec' "$HW" && ok "no virtual sink in the hardware config" || no "virtual sink in 50-thinksmart-hw.conf"
+    for n in thinksmart.aec.sink thinksmart.aec.playback; do
+        grep -q "node.name *= *$n" "$AE" && ok "PipeWire node $n" || no "PipeWire node $n missing"
+    done
+    [ "$(grep -c 'target.object *= *thinksmart.hw.spk' "$AE")" = 1 ] \
+        && ok "single loopback playback to thinksmart.hw.spk (no duplicate speaker output)" \
+        || no "loopback playback to thinksmart.hw.spk not unique"
+    grep -q 'node.linger *= *true' "$AE" && ok "loopback playback node.linger" || no "loopback playback node.linger missing"
+    WP=$V/etc/wireplumber/wireplumber.conf.d/10-thinksmart.conf
+    check "VOICE_AEC=1: WirePlumber policy" test -s "$WP"
+    grep -q 'api.alsa.card.id *= *"cd18781y"' "$WP" && grep -q 'device.disabled *= *true' "$WP" \
+        && ok "WirePlumber disables the built-in card monitor (cd18781y)" || no "WirePlumber card monitor rule"
+    grep -q 'linking.follow-default-target *= *false' "$WP" && ok "WirePlumber: streams do not follow default changes" \
+        || no "WirePlumber follow-default-target"
+    check "VOICE_AEC=1: root linger" test -e "$V/var/lib/systemd/linger/root"
+    for u in pipewire.service pipewire.socket; do
+        check "VOICE_AEC=1: vendor unit $u" test -s "$V/usr/lib/systemd/user/$u"
+        check "VOICE_AEC=1: vendor unit $u has ConditionUser=!root" grep -q '^ConditionUser=!root' "$V/usr/lib/systemd/user/$u"
+        d=$V/etc/systemd/user/$u.d/10-thinksmart-root.conf
+        check "VOICE_AEC=1: drop-in $u" test -s "$d"
+        grep -qx 'ConditionUser=' "$d" && ok "drop-in $u clears ConditionUser" || no "drop-in $u missing ConditionUser="
+    done
+    check "VOICE_AEC=1: wireplumber.service" test -s "$V/usr/lib/systemd/user/wireplumber.service"
+    check "VOICE_AEC=1: wireplumber drop-in" test -s "$V/etc/systemd/user/wireplumber.service.d/10-thinksmart.conf"
+    check "VOICE_AEC=1: dbus user service" test -s "$V/usr/lib/systemd/user/dbus.service"
+    check "VOICE_AEC=1: dbus user socket" test -s "$V/usr/lib/systemd/user/dbus.socket"
+    check "VOICE_AEC=1: control service unit" test -s "$V/etc/systemd/user/thinksmart-audio-control.service"
+    for l in default.target.wants/pipewire.service default.target.wants/thinksmart-audio-control.service \
+             sockets.target.wants/pipewire.socket sockets.target.wants/dbus.socket \
+             pipewire.service.wants/wireplumber.service; do
+        [ -L "$V/etc/systemd/user/$l" ] && ok "user enable link $l" || no "user enable link $l missing"
+    done
+    for l in default.target.wants/pipewire.service sockets.target.wants/pipewire.socket \
+             pipewire.service.wants/wireplumber.service sockets.target.wants/dbus.socket; do
+        [ "$(readlink "$V/etc/systemd/user/$l")" = "../../../../usr/lib/systemd/user/$(basename "$l")" ] &&
+            [ -e "$V/etc/systemd/user/$l" ] &&
+            ok "user enable link $l -> vendor unit (resolves)" || no "user enable link $l target"
+    done
+    [ "$(readlink "$V/etc/systemd/user/default.target.wants/thinksmart-audio-control.service")" = \
+        "../thinksmart-audio-control.service" ] && [ -e "$V/etc/systemd/user/thinksmart-audio-control.service" ] \
+        && ok "user enable link thinksmart-audio-control.service -> local unit" \
+        || no "thinksmart-audio-control.service link target"
+    check "VOICE_AEC=1: audio-ready wait helper" test -x "$V/usr/local/sbin/thinksmart-wait-audio-ready"
+    inside /bin/sh -n /usr/local/sbin/thinksmart-wait-audio-ready && ok "thinksmart-wait-audio-ready syntax" \
+        || no "thinksmart-wait-audio-ready syntax"
+    inside /bin/sh -n /usr/local/sbin/thinksmart-audio && ok "thinksmart-audio syntax" \
+        || no "thinksmart-audio syntax"
+    grep -q '^ExecStartPre=/usr/local/sbin/thinksmart-wait-audio-ready$' "$V/etc/systemd/user/pipewire.service.d/10-thinksmart-root.conf" \
+        && grep -q '^ExecStartPre=/usr/local/sbin/thinksmart-wait-audio-ready$' "$V/etc/systemd/user/wireplumber.service.d/10-thinksmart.conf" \
+        && ok "pipewire.service and wireplumber.service wait for audio-ready (ExecStartPre)" \
+        || no "user units audio-ready wait"
+    ! grep -q '^ExecStartPre=' "$V/etc/systemd/user/pipewire.socket.d/10-thinksmart-root.conf" \
+        && ok "pipewire.socket does not block on audio-ready" || no "pipewire.socket ExecStartPre"
+    grep -q '^ConditionUser=root$' "$V/etc/systemd/user/thinksmart-audio-control.service" \
+        && grep -q '^Type=dbus$' "$V/etc/systemd/user/thinksmart-audio-control.service" \
+        && grep -q '^BusName=org.thinksmart.Audio1$' "$V/etc/systemd/user/thinksmart-audio-control.service" \
+        && ok "control service: ConditionUser=root, Type=dbus BusName=org.thinksmart.Audio1" \
+        || no "control service unit fields"
+    grep -q '^RuntimeDirectory=thinksmart$' "$V/etc/systemd/system/thinksmart-audio.service.d/voice-aec.conf" \
+        && grep -q '^ExecStopPost=/bin/rm -f /run/thinksmart/audio-ready$' "$V/etc/systemd/system/thinksmart-audio.service.d/voice-aec.conf" \
+        && ok "thinksmart-audio.service: RuntimeDirectory and ExecStopPost ready cleanup" \
+        || no "thinksmart-audio.service voice drop-in"
+    grep -q 'VOICE_AEC=1' "$V/usr/local/sbin/thinksmart-audio" && ok "thinksmart-audio has the VOICE_AEC=1 branch" \
+        || no "thinksmart-audio VOICE_AEC branch"
+    grep -q 'audio: voice enhancement (VOICE_AEC=1, SHARED_PLAYBACK=' "$V/etc/thinksmart-version" \
+        && ok "metadata: voice enhancement package versions recorded" || no "metadata voice enhancement line"
+    grep -q 'audio: shared playback (dmix)' "$V/etc/thinksmart-version" \
+        && no "VOICE_AEC=1 image still has the dmix marker" || ok "VOICE_AEC=1: no dmix marker"
+    LUA=$V/usr/share/wireplumber/scripts/thinksmart-voice.lua
+    check "VOICE_AEC=1: WirePlumber thinksmart-voice.lua" test -s "$LUA"
+    grep -q '^wireplumber.components = \[' "$WP" && grep -q 'name = thinksmart-voice.lua type = script/lua' "$WP" \
+        && grep -q 'provides = custom.thinksmart-voice' "$WP" \
+        && ok "VOICE_AEC=1: WirePlumber registers thinksmart-voice.lua component" \
+        || no "VOICE_AEC=1: thinksmart-voice.lua component not registered"
+    grep -q 'custom.thinksmart-voice = required' "$WP" \
+        && ok "VOICE_AEC=1: thinksmart-voice.lua component required" \
+        || no "VOICE_AEC=1: thinksmart-voice.lua not required"
+elif grep -q 'audio: shared playback (dmix)' "$V/etc/thinksmart-version"; then
+    if [ "$rebuilt" = 2 ] && grep -q 'pcm "ts_shared"' "$V/etc/asound.conf" &&
+        grep -q '^pcm.ts_shared {' "$V/etc/asound.conf" && grep -q 'type dmix' "$V/etc/asound.conf" &&
+        grep -q 'capture.pcm "plughw:0,1"' "$V/etc/asound.conf"; then
+        ok "shared playback with rebuilt q6asm and direct microphone capture"
+    else
+        no "shared playback requires dmix routing and rebuilt q6asm"
+    fi
+elif grep -q 'type dmix' "$V/etc/asound.conf"; then
+    no "unexpected shared playback without image marker"
+fi
+if [ "$VOICE_AEC_IMG" = 0 ]; then
+    [ ! -e "$V/usr/share/wireplumber/scripts/thinksmart-voice.lua" ] \
+        && ok "non-voice image: no thinksmart-voice.lua" || no "non-voice image has thinksmart-voice.lua"
+    [ ! -e "$V/etc/systemd/user/thinksmart-audio-control.service" ] \
+        && ok "non-voice image: no thinksmart-audio-control.service" || no "non-voice image has thinksmart-audio-control.service"
+    [ ! -e "$V/etc/pipewire/pipewire.conf.d/50-thinksmart-hw.conf" ] && [ ! -e "$V/etc/pipewire/pipewire.conf.d/60-thinksmart-aec.conf" ] \
+        && ok "non-voice image: no 50/60 PipeWire configs" || no "non-voice image has voice PipeWire configs"
 fi
 
 echo "-- front camera"
@@ -735,6 +868,9 @@ grep -qs '^JobRunningTimeoutSec=90$' "$G"/*.device.d/50-device-timeout.conf && o
 inside /usr/bin/python3 -c "import venv, ssl, sqlite3" 2>/dev/null && ok "python3 with venv (for applications)" || no "python3"
 inside /usr/bin/aplay -L > "$V/tmp/pcm.txt" 2>&1; grep -q '^speaker$' "$V/tmp/pcm.txt" && grep -q '^default$' "$V/tmp/pcm.txt" \
     && ok "ALSA pcms speaker and default (asound.conf parsed)" || { no "ALSA pcms"; head -5 "$V/tmp/pcm.txt"; }
+if [ "$VOICE_AEC_IMG" = 1 ]; then
+    grep -q '^ts_shared$' "$V/tmp/pcm.txt" && ok "ALSA pcm ts_shared (VOICE_AEC=1 alias)" || no "ALSA pcm ts_shared missing"
+fi
 
 # EGL through libglvnd: the client extensions come from the vendors it found, so Mesa's must be among them
 cat > "$V/tmp/egl.py" <<'EOF'

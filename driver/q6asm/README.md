@@ -98,6 +98,11 @@ library, `ctypes` on `libasound.so.2`) plays short tones at −20 dBFS (`--quiet
 | 4 | `--cycles` times: write 1…7 periods (the stop falls mid-lap), drop, prepare, write one full buffer, wait one period | avail the same wherever the previous run stopped and below the whole ring, no immediate xrun | 0003 |
 | 5 | only with `--capture-device`: read 0.5 s, drop, prepare, read 0.5 s | both reads complete in time | 0001 + 0002 on capture |
 
+Run step 6 alone with `python3 restart-test.py --duplex --device hw:cd18781y,0 --capture-device hw:cd18781y,1 --cycles 20`.
+It plays digital silence and opens the microphone. Tell people nearby and release both PCMs from PipeWire and
+other clients first. Each cycle alternates which side starts first. Mid-cycle, one side restarts or closes and
+reopens while the other stays open. Use `--device null --capture-device null` for a dry run without hardware.
+
 On the stock modules step 2 never reaches `XRUN`: that is the expected "before" result. Step 4 sounds like a burst of
 clicks by design (fragments of 10-70 ms cut without a fade): judge it by the numbers, not by ear. `--device null` runs the script without a sound card, as a dry run that says nothing about the driver.
 

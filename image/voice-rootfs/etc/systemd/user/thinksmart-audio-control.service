@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=ThinkSmart audio control (WebRTC AEC/enhancement)
+ConditionUser=root
+After=pipewire.service wireplumber.service basic.target
+Wants=pipewire.service wireplumber.service
+Requires=pipewire.service
+
+[Service]
+Type=dbus
+BusName=org.thinksmart.Audio1
+ExecStart=/usr/local/bin/thinksmart-audio-control /var/lib/thinksmart/audio-control.json
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

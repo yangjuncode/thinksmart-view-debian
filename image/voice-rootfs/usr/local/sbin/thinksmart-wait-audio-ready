@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+i=0
+while [ ! -e /run/thinksmart/audio-ready ]; do
+    i=$((i + 1))
+    if [ "$i" -gt 300 ]; then
+        echo "thinksmart-wait-audio-ready: /run/thinksmart/audio-ready missing after 30 s" >&2
+        exit 1
+    fi
+    sleep 0.1
+done

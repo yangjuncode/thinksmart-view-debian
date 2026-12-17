@@ -19,6 +19,8 @@ Tell the people around the device before running it: it plays sound (unless --qu
 Standard library only (ctypes on libasound.so.2). "--device null" runs it without a sound card, as a dry run: the
 results then say nothing about the driver.
 """
+import concurrent.futures
+import threading
 import argparse
 import array
 import ctypes
@@ -272,6 +274,54 @@ def capture_step(args):
         pcm.close()
 
 
+def duplex(args):
+    devices = (args.device, args.capture_device)
+    for cycle in range(args.cycles):
+        first = cycle % 2
+        reset = (cycle // 2) % 2
+        started = threading.Event()
+        overlap = threading.Barrier(2, timeout=2)
+
+        def pump(direction):
+            if direction != first and not started.wait(2):
+                raise AlsaError('first stream stalled')
+            pcm = Pcm(devices[direction], direction, args.rate)
+            total = 0
+            try:
+                pcm.prepare()
+                silence = array.array('h', [0]) * (pcm.period * CHANNELS)
+                for i in range(32):
+                    if i == 16 and direction == reset:
+                        if cycle % 8 < 4:
+                            pcm.restart()
+                        else:
+                            pcm.close()
+                            pcm = None
+                            pcm = Pcm(devices[direction], direction, args.rate)
+                            pcm.prepare()
+                    n, how = pcm.read(pcm.period, 1) if direction else pcm.write(silence, 1)
+                    if how != 'ok' or n <= 0:
+                        raise AlsaError(f'{devices[direction]}: {how} at {total} frames')
+                    total += n
+                    if i == 0 and direction == first:
+                        started.set()
+                    if i in (4, 15, 26):
+                        overlap.wait()
+                return total
+            finally:
+                if pcm is not None:
+                    pcm.close()
+
+        try:
+            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(pump, (first, 1 - first)))
+            report(6, True, f'cycle {cycle + 1}, first={devices[first]}, frames={results}')
+        except (AlsaError, threading.BrokenBarrierError) as err:
+            report(6, False, f'cycle {cycle + 1}: {err or "stream synchronization timeout"}')
+            return 1
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--device", default="hw:0,0", help="playback PCM (default hw:0,0; 'null' for a dry run)")
@@ -279,7 +329,14 @@ def main():
     ap.add_argument("--rate", type=int, default=48000)
     ap.add_argument("--quiet", action="store_true", help="play digital silence instead of tones")
     ap.add_argument("--cycles", type=int, default=20, help="restarts in step 4 (default 20)")
+    ap.add_argument('--duplex', action='store_true', help='only run silent full-duplex restart cycles')
     args = ap.parse_args()
+    if args.cycles < 1:
+        ap.error('cycles must be positive')
+    if args.duplex:
+        if not args.capture_device:
+            ap.error('--duplex requires --capture-device')
+        return duplex(args)
 
     try:
         pcm = Pcm(args.device, STREAM_PLAYBACK, args.rate)

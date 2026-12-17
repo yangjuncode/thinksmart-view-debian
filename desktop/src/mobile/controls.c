@@ -5,7 +5,7 @@ static GtkRange *scales[2];
 static int read_level(gboolean volume) {
     g_autofree char *out = NULL;
     int status;
-    if (!g_spawn_command_line_sync(volume ? "amixer -c0 sget 'Speaker Amp Master'"
+    if (!g_spawn_command_line_sync(volume ? "amixer -c cd18781y sget 'Speaker Amp Master'"
                                           : SCREEN " --get brightness_percent",
                                    &out, NULL, &status, NULL) ||
         status)
@@ -19,7 +19,7 @@ static gboolean save(gpointer data) {
     GtkRange *scale = data;
     gboolean volume = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(scale), "volume"));
     int value = gtk_range_get_value(scale), status;
-    g_autofree char *cmd = volume ? g_strdup_printf("amixer -q -c0 sset 'Speaker Amp Master' %d%%", value)
+    g_autofree char *cmd = volume ? g_strdup_printf("amixer -q -c cd18781y sset 'Speaker Amp Master' %d%%", value)
                                   : g_strdup_printf(SCREEN " --set brightness_percent %d", value);
     int actual =
         g_spawn_command_line_sync(cmd, NULL, NULL, &status, NULL) && !status ? read_level(volume) : -1;
