@@ -380,8 +380,24 @@ static void config_list(const struct config *config)
     }
 }
 
+static const char *keyboard_key(const char *key)
+{
+    if (!strcmp(key, "keyboard_backend"))
+        return "backend";
+    if (!strcmp(key, "keyboard_suggestions"))
+        return "suggestions";
+    return NULL;
+}
+
+#ifndef KEYBOARD_PATH
+#define KEYBOARD_PATH "/etc/thinksmart/keyboard.conf"
+#endif
+
 static int write_config_pair(const char *key, const char *value, bool notify)
 {
+    const char *field = keyboard_key(key);
+    const char *path = field ? KEYBOARD_PATH : CONFIG_PATH;
+    const char *tmp = field ? KEYBOARD_PATH ".tmp" : CONFIG_TMP_PATH;
     FILE *in, *out;
     char line[512];
     bool written = false;
@@ -389,7 +405,14 @@ static int write_config_pair(const char *key, const char *value, bool notify)
     int lock_fd;
     int result = 1;
 
-    if (!config_value_valid(key, value)) {
+    if (field) {
+        bool valid = !strcmp(field, "backend") ? !strcmp(value, "stock") || !strcmp(value, "touch-ime")
+                                               : !strcmp(value, "0") || !strcmp(value, "1");
+        if (!valid)
+            return 2;
+        key = field;
+        notify = false;
+    } else if (!config_value_valid(key, value)) {
         fprintf(stderr, "invalid screen configuration: %s=%s\n", key, value ? value : "");
         return 2;
     }
@@ -407,8 +430,12 @@ static int write_config_pair(const char *key, const char *value, bool notify)
     }
 
     mkdir("/etc/thinksmart", 0755);
-    in = fopen(CONFIG_PATH, "r");
-    out = fopen(CONFIG_TMP_PATH, "w");
+    in = fopen(path, "r");
+    if (!in && errno != ENOENT) {
+        close(lock_fd);
+        return 1;
+    }
+    out = fopen(tmp, "w");
     if (!out) {
         if (in)
             fclose(in);
@@ -441,11 +468,11 @@ static int write_config_pair(const char *key, const char *value, bool notify)
         fprintf(out, "%s=%s\n", key, value);
     if (fflush(out) || fsync(fileno(out))) {
         fclose(out);
-        unlink(CONFIG_TMP_PATH);
-    } else if (fclose(out) || rename(CONFIG_TMP_PATH, CONFIG_PATH)) {
-        unlink(CONFIG_TMP_PATH);
+        unlink(tmp);
+    } else if (fclose(out) || rename(tmp, path)) {
+        unlink(tmp);
     } else {
-        chmod(CONFIG_PATH, 0644);
+        chmod(path, 0644);
         result = 0;
     }
     flock(lock_fd, LOCK_UN);
@@ -1369,6 +1396,25 @@ static int event_loop(struct state *state, int hotplug)
 
 static int cli_get(const char *key)
 {
+    const char *field = keyboard_key(key);
+    if (field) {
+        bool backend = !strcmp(field, "backend");
+        bool enabled = !backend;
+        FILE *file = fopen(KEYBOARD_PATH, "r");
+        if (file) {
+            char line[512];
+            while (fgets(line, sizeof line, file)) {
+                line[strcspn(line, "\n")] = 0;
+                if (backend && !strncmp(line, "backend=", 8))
+                    enabled = !strcmp(line, "backend=touch-ime");
+                if (!backend && !strncmp(line, "suggestions=", 12))
+                    enabled = !strcmp(line, "suggestions=1");
+            }
+            fclose(file);
+        }
+        puts(backend ? (enabled ? "touch-ime" : "stock") : (enabled ? "1" : "0"));
+        return 0;
+    }
     struct config config;
     if (!config_key_known(key)) {
         fprintf(stderr, "unknown screen configuration key: %s\n", key);
@@ -1384,6 +1430,10 @@ static int cli_list(void)
     struct config config;
     config_load(&config, CONFIG_PATH);
     config_list(&config);
+    printf("keyboard_backend=");
+    cli_get("keyboard_backend");
+    printf("keyboard_suggestions=");
+    cli_get("keyboard_suggestions");
     return 0;
 }
 

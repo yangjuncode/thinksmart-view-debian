@@ -15,6 +15,30 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 
 #: src/thinksmart-settings.c:284 src/thinksmart-settings.c:930
+msgid "Keyboard"
+msgstr "键盘"
+
+msgid "Input method"
+msgstr "输入法"
+
+msgid "Stock keyboard (wvkbd)"
+msgstr "原版键盘（wvkbd）"
+
+msgid "Touch keyboard (Pinyin / English)"
+msgstr "触屏键盘（拼音 / 英文）"
+
+msgid "Chinese and English suggestions"
+msgstr "中英文联想"
+
+msgid "Turn off suggestions to type letters without Pinyin conversion or English completion."
+msgstr "关闭后直接输入字母，不显示拼音候选和英文补全。"
+
+msgid "Touch keyboard is not installed"
+msgstr "未安装触屏键盘"
+
+msgid "Could not save keyboard settings"
+msgstr "无法保存键盘设置"
+
 msgid "Display"
 msgstr "显示"
 

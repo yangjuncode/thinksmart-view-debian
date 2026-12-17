@@ -11,7 +11,12 @@
 #include <glib/gi18n.h>
 #include <gtk/gtk.h>
 
+#ifndef SCREENCTL
 #define SCREENCTL "/usr/local/sbin/thinksmart-screen"
+#endif
+#ifndef KEYBOARD_BIN
+#define KEYBOARD_BIN "/usr/local/bin/"
+#endif
 #define NMCLI "/usr/bin/nmcli"
 #define SYSTEMCTL "/usr/bin/systemctl"
 #define USBSETUP_SERVICE "thinksmart-usbsetup.service"
@@ -26,6 +31,9 @@ typedef struct {
     GtkDropDown *up_action_dropdown;
     GtkDropDown *down_action_dropdown;
     GtkDropDown *both_action_dropdown;
+    GtkDropDown *keyboard;
+    GtkSwitch *suggestions;
+    GtkLabel *keyboard_status;
     GtkSwitch *proximity_switch;
     GtkScale *brightness_scale;
     GtkSpinButton *proximity_enter_spin;
@@ -283,6 +291,65 @@ static GtkWidget *row_box(const char *label_text, GtkWidget *control)
     gtk_widget_set_valign(control, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(box), label);
     gtk_box_append(GTK_BOX(box), control);
+    return box;
+}
+
+static void load_keyboard(SettingsApp *app)
+{
+    char value[32];
+    app->loading = true;
+    bool touch = read_screen_value("keyboard_backend", value, sizeof value) && !strcmp(value, "touch-ime");
+    gtk_drop_down_set_selected(app->keyboard, touch);
+    gtk_switch_set_active(app->suggestions, read_screen_int("keyboard_suggestions", 1) != 0);
+    gtk_widget_set_sensitive(GTK_WIDGET(app->suggestions), touch);
+    app->loading = false;
+}
+
+static void keyboard_changed(GObject *object, GParamSpec *spec, gpointer data)
+{
+    (void)spec;
+    SettingsApp *app = data;
+    if (app->loading)
+        return;
+    bool backend = object == G_OBJECT(app->keyboard);
+    bool touch = gtk_drop_down_get_selected(app->keyboard) == 1;
+    char *argv[] = {SCREENCTL, "--set", backend ? "keyboard_backend" : "keyboard_suggestions",
+        backend ? (touch ? "touch-ime" : "stock") : (gtk_switch_get_active(app->suggestions) ? "1" : "0"), NULL};
+    int status;
+    if (!g_spawn_sync(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL, &status, NULL) ||
+        !g_spawn_check_wait_status(status, NULL)) {
+        gtk_label_set_text(app->keyboard_status, _("Could not save keyboard settings"));
+        load_keyboard(app);
+        return;
+    }
+    gtk_widget_set_sensitive(GTK_WIDGET(app->suggestions), touch);
+    gtk_label_set_text(app->keyboard_status, "");
+    char *apply[] = {KEYBOARD_BIN "thinksmart-keyboard", backend ? "switch" : "reload", NULL};
+    g_spawn_sync(NULL, apply, NULL, G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL, NULL, NULL, &status, NULL);
+}
+
+static GtkWidget *build_keyboard_page(SettingsApp *app)
+{
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 18);
+    gtk_widget_set_margin_start(box, 24);
+    gtk_widget_set_margin_end(box, 24);
+    gtk_widget_set_margin_top(box, 24);
+    char *labels[] = {_("Stock keyboard (wvkbd)"), _("Touch keyboard (Pinyin / English)")};
+    app->keyboard = GTK_DROP_DOWN(string_dropdown(labels, G_N_ELEMENTS(labels)));
+    app->suggestions = GTK_SWITCH(gtk_switch_new());
+    app->keyboard_status = GTK_LABEL(label_widget("", false));
+    gtk_box_append(GTK_BOX(box), row_box(_("Input method"), GTK_WIDGET(app->keyboard)));
+    gtk_box_append(GTK_BOX(box), row_box(_("Chinese and English suggestions"), GTK_WIDGET(app->suggestions)));
+    gtk_box_append(GTK_BOX(box), label_widget(_("Turn off suggestions to type letters without Pinyin conversion or English completion."), false));
+    gtk_box_append(GTK_BOX(box), GTK_WIDGET(app->keyboard_status));
+    load_keyboard(app);
+    if (!g_file_test(KEYBOARD_BIN "thinksmart-ime", G_FILE_TEST_IS_EXECUTABLE)) {
+        gtk_widget_set_sensitive(GTK_WIDGET(app->keyboard), FALSE);
+        gtk_widget_set_sensitive(GTK_WIDGET(app->suggestions), FALSE);
+        gtk_label_set_text(app->keyboard_status, _("Touch keyboard is not installed"));
+    }
+    g_signal_connect(app->keyboard, "notify::selected", G_CALLBACK(keyboard_changed), app);
+    g_signal_connect(app->suggestions, "notify::active", G_CALLBACK(keyboard_changed), app);
     return box;
 }
 
@@ -1019,6 +1086,7 @@ static void show_page(GtkApplication *gtk_app, const char *page)
     gtk_stack_add_titled(GTK_STACK(stack), display_page, "display", _("Display"));
     gtk_stack_add_titled(GTK_STACK(stack), wifi_page, "wifi", _("Wi-Fi"));
     gtk_stack_add_titled(GTK_STACK(stack), usb_page, "usb", _("USB"));
+    gtk_stack_add_titled(GTK_STACK(stack), build_keyboard_page(app), "keyboard", _("Keyboard"));
     app->stack = GTK_STACK(stack);
     gtk_stack_set_visible_child_name(app->stack, page);
     switcher = gtk_stack_switcher_new();
@@ -1078,7 +1146,8 @@ static int command_line(GApplication *application, GApplicationCommandLine *comm
 {
     (void)data;
     GVariantDict *options = g_application_command_line_get_options_dict(command);
-    show_page(GTK_APPLICATION(application), g_variant_dict_contains(options, "usb") ? "usb" :
+    show_page(GTK_APPLICATION(application), g_variant_dict_contains(options, "keyboard") ? "keyboard" :
+              g_variant_dict_contains(options, "usb") ? "usb" :
               g_variant_dict_contains(options, "wifi") ? "wifi" : "display");
     return 0;
 }
@@ -1099,6 +1168,7 @@ int main(int argc, char **argv)
     app = gtk_application_new("org.thinksmart.Settings", G_APPLICATION_HANDLES_COMMAND_LINE);
     g_application_add_main_option(G_APPLICATION(app), "wifi", 0, 0, G_OPTION_ARG_NONE, "Wi-Fi", NULL);
     g_application_add_main_option(G_APPLICATION(app), "usb", 0, 0, G_OPTION_ARG_NONE, "USB", NULL);
+    g_application_add_main_option(G_APPLICATION(app), "keyboard", 0, 0, G_OPTION_ARG_NONE, "Keyboard", NULL);
     g_signal_connect(app, "startup", G_CALLBACK(navigation_start), NULL);
     g_signal_connect(app, "command-line", G_CALLBACK(command_line), NULL);
     g_signal_connect(app, "window-removed", G_CALLBACK(window_removed), NULL);

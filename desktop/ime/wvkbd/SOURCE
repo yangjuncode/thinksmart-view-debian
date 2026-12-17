@@ -1,0 +1,6 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+wvkbd 0.15, Debian source package wvkbd 0.15-1 (https://sources.debian.org/src/wvkbd/0.15-1/)
+Files kept byte for byte from upstream: drw.c drw.h shm_open.c shm_open.h os-compatibility.c
+os-compatibility.h, plus LICENSE, COPYING and COPYING_WESTON. upstream.sha256 lists them.
+The layout and input handling of thinksmart-ime is in desktop/src/ime/ and replaces keyboard.c,
+main.c, layout.mobintl.h and keymap.mobintl.h. No local patch to the kept files is applied.

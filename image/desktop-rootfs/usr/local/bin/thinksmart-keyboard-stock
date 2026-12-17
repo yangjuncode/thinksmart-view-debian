@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+cmd=${1:-toggle}
+rt=${XDG_RUNTIME_DIR:-/run/user/0}
+display=${WAYLAND_DISPLAY:-wayland-0}
+d=$(printf '%s' "$display" | tr -c 'A-Za-z0-9_.-' '_')
+s=$(printf '%s' "${THINKSMART_SEAT:-seat0}" | tr -c 'A-Za-z0-9' '_')
+visible=$rt/ime-$d-$s.stock-visible
+exec 8>"$rt/ime-$d-$s.stock-lock"
+flock 8
+pids=
+for pid in $(pidof wvkbd-mobintl || true); do
+    grep -zFxq "XDG_RUNTIME_DIR=$rt" "/proc/$pid/environ" 2>/dev/null || continue
+    grep -zFxq "WAYLAND_DISPLAY=$display" "/proc/$pid/environ" 2>/dev/null || continue
+    if grep -zq '^THINKSMART_SEAT=' "/proc/$pid/environ" 2>/dev/null; then
+        grep -zFxq "THINKSMART_SEAT=${THINKSMART_SEAT:-seat0}" "/proc/$pid/environ" || continue
+    elif [ "$s" != seat0 ]; then
+        continue
+    fi
+    pids="$pids $pid"
+done
+if [ "$cmd" = status ]; then
+    state=hidden
+    if [ -n "$pids" ] && [ -f "$visible" ]; then state=visible; fi
+    echo "backend=stock visible=$state ready=yes"
+elif [ -z "$pids" ]; then
+    rm -f "$visible"
+    [ "$cmd" != hide ] || exit 1
+    WAYLAND_DISPLAY=$display XDG_RUNTIME_DIR=$rt setsid wvkbd-mobintl 8>&- </dev/null >/dev/null 2>&1 &
+    touch "$visible"
+elif [ -f "$visible" ]; then
+    [ "$cmd" != show ] || exit 0
+    for pid in $pids; do kill -USR1 "$pid"; done
+    rm -f "$visible"
+else
+    [ "$cmd" != hide ] || exit 1
+    for pid in $pids; do kill -USR2 "$pid"; done
+    touch "$visible"
+fi

@@ -566,10 +566,64 @@ PYXML
     done
     grep -q '^Exec=/usr/local/bin/thinksmart-settings --wifi$' "$V/usr/local/share/applications/thinksmart-network.desktop" \
         && ok "network launcher opens the GTK settings Wi-Fi page" || no "thinksmart-network.desktop does not open thinksmart-settings --wifi"
+    check "keyboard entry present" test -x "$V/usr/local/bin/thinksmart-keyboard"
+    check "stock keyboard helper present" test -x "$V/usr/local/bin/thinksmart-keyboard-stock"
+    check "keyboard session supervisor present" test -x "$V/usr/local/bin/thinksmart-keyboard-session"
+    grep -q 'flock' "$V/usr/local/bin/thinksmart-keyboard-session" \
+        && grep -q 'WAIT\|wait' "$V/usr/local/bin/thinksmart-keyboard-session" \
+        && ok "session supervisor holds the lock and waits for the instance" || no "session supervisor"
     grep -q '^Exec=/usr/local/bin/thinksmart-keyboard$' "$V/usr/local/share/applications/wvkbd.desktop" \
-        && test -x "$V/usr/local/bin/thinksmart-keyboard" \
-        && grep -q 'kill -USR1' "$V/usr/local/bin/thinksmart-keyboard" \
-        && ok "keyboard launcher shadows wvkbd.desktop and toggles one instance" || no "thinksmart-keyboard toggle"
+        && ok "wvkbd.desktop uses the common keyboard entry" || no "wvkbd.desktop Exec"
+    grep -q 'kill -USR1' "$V/usr/local/bin/thinksmart-keyboard-stock" \
+        && ok "stock keyboard helper keeps the USR signal toggle" || no "stock keyboard helper"
+    check "autostart calls the session script" \
+        grep -q '/usr/local/bin/thinksmart-keyboard-session' "$V/root/.config/labwc/autostart"
+    kb=$(sed -n 's/^backend=//p' "$V/etc/thinksmart/keyboard.conf" 2>/dev/null || true)
+    case "$kb" in
+        stock)
+            ! grep -q 'touch-ime' "$V/etc/thinksmart/keyboard.conf"
+            check "stock backend without touch-ime program" test ! -e "$V/usr/local/bin/thinksmart-ime"
+            grep -q '^keyboard: stock' "$V/etc/thinksmart-version" && ok "keyboard backend stock" || no "keyboard version line"
+            ;;
+        touch-ime)
+            grep -q '^keyboard: touch-ime' "$V/etc/thinksmart-version" && ok "keyboard backend touch-ime" || no "keyboard version line"
+            for f in /usr/local/bin/thinksmart-ime /usr/local/bin/thinksmart-ime-control \
+                     /usr/local/lib/thinksmart-ime/libmsime_engine.so \
+                     /usr/local/share/thinksmart-ime/msime-pinyin.db \
+                     /usr/local/share/thinksmart-ime/msime-english.db \
+                     /usr/local/share/thinksmart-ime/msime-bigram.bin \
+                     /usr/local/share/thinksmart-ime/msime-trigram.bin \
+                     /usr/local/share/thinksmart-ime/msime-scowl_Copyright.txt \
+                     /usr/local/share/doc/thinksmart-ime/LICENSE; do
+                check "touch-ime file $f" test -s "$V$f"
+            done
+            [ "$(od -An -tx1 -N2 -j18 "$V/usr/local/lib/thinksmart-ime/libmsime_engine.so" | tr -d ' \n')" = b700 ] \
+                && ok "touch-ime engine library is an aarch64 ELF" || no "touch-ime engine library architecture"
+            check "touch-ime fonts-wqy-microhei installed" installed fonts-wqy-microhei
+            if grep -rqs 'thinksmart-ime' "$V/etc/ld.so.conf" "$V/etc/ld.so.conf.d/" 2>/dev/null; then
+                no "touch-ime private library directory in ld.so configuration"
+            else
+                ok "touch-ime private library is loaded lazily by absolute path"
+            fi
+            (cd "$V" && sha256sum --strict --quiet -c usr/local/share/doc/thinksmart-ime/INSTALLED.sha256) \
+                && ok "uploaded touch-ime files match the installed checksums" \
+                || no "touch-ime installed checksum mismatch"
+            check "touch-ime VERSION installed" test -s "$V/usr/local/share/doc/thinksmart-ime/VERSION"
+            inside /usr/local/bin/thinksmart-ime --help >/dev/null 2>&1 \
+                && ok "thinksmart-ime --help runs through qemu" || no "thinksmart-ime --help"
+            inside /usr/local/bin/thinksmart-ime-control --help >/dev/null 2>&1 \
+                && ok "thinksmart-ime-control --help runs through qemu" || no "thinksmart-ime-control --help"
+            check "touch-ime engine runner" test -x "$V/usr/local/lib/thinksmart-ime/engine-runner"
+            nlic=$(find "$V/usr/local/share/doc/thinksmart-ime/licenses" -type f 2>/dev/null | wc -l)
+            [ "$nlic" -ge 5 ] && ok "touch-ime license texts ($nlic)" || no "touch-ime license texts"
+            ! find "$V/root" "$V/home" -iname '*thinksmart-ime*' 2>/dev/null | grep -q . \
+                && ok "touch-ime user data not in the image" || no "touch-ime user data in the image"
+            ;;
+        *) no "keyboard backend /etc/thinksmart/keyboard.conf: ${kb:-missing}" ;;
+    esac
+    for f in /usr/local/bin/thinksmart-keyboard /usr/local/bin/thinksmart-keyboard-stock /usr/local/bin/thinksmart-keyboard-session; do
+        check "script syntax $f" sh -n "$V$f"
+    done
     grep -a -q 'Start USB setup server' "$V/usr/local/bin/thinksmart-settings" \
         && grep -a -q 'No USB host connected.' "$V/usr/local/bin/thinksmart-settings" \
         && ok "GTK settings contains the USB setup control page" || no "GTK settings USB setup control page"
@@ -583,6 +637,8 @@ else
     DESKTOP=0
     [ ! -e "$V/usr/bin/labwc" ] && [ ! -e "$V/usr/local/sbin/thinksmart-screen" ] && [ ! -e "$V/usr/local/bin/thinksmart-settings" ] \
         && ok "desktop off: no labwc, screen daemon or settings program" || no "desktop off but desktop programs present"
+    [ ! -e "$V/usr/local/bin/thinksmart-ime" ] && [ ! -e "$V/usr/local/lib/thinksmart-ime" ] \
+        && ok "desktop off: no touch-ime backend files" || no "desktop off but touch-ime files present"
     echo "  getty@tty1: $(enabled getty@tty1) (login on the screen)"
 fi
 
@@ -660,6 +716,12 @@ echo "-- inside the image (arm64 through qemu)"
 mount -t proc proc "$V/proc"
 mount -t tmpfs tmpfs "$V/tmp"
 mount --bind /dev "$V/dev"
+if [ "${kb:-}" = touch-ime ]; then
+    check "touch-ime engine ABI" inside /usr/local/lib/thinksmart-ime/abi-check /usr/local/lib/thinksmart-ime/libmsime_engine.so
+    mkdir -p "$V/tmp/ime-data" "$V/tmp/ime-cache" &&
+        inside /usr/local/lib/thinksmart-ime/engine-runner /usr/local/share/thinksmart-ime /tmp/ime-data /tmp/ime-cache &&
+        ok "touch-ime dictionary queries: hello, raw commit, nihao" || no "touch-ime dictionary queries"
+fi
 mount -t sysfs sys "$V/sys"     # without /sys the fstab generator believes it runs in a container
 # fstab generator of the image: /boot must not end up in local-fs.target.requires (that would be emergency mode)
 G=$V/tmp/gen; mkdir -p "$G"
@@ -718,7 +780,7 @@ echo "$out" | grep -q '^self-test ok$' && ok "thinksmart-usbsetup --self-test ru
 if [ "$DESKTOP" = 1 ]; then
     if out=$(inside /usr/local/sbin/thinksmart-screen --list 2>&1); then
         # Validate effective values too. A later override can disable blanking.
-        for setting in idle_timeout_ms=120000 proximity_enabled=1 proximity_enter_raw=55                        proximity_exit_raw=42 blank_mode=dpms volume_both_action=home; do
+        for setting in idle_timeout_ms=120000 proximity_enabled=1 proximity_enter_raw=55                        proximity_exit_raw=42 blank_mode=dpms volume_both_action=home keyboard_backend="$kb" keyboard_suggestions=1; do
             grep -Fxq "$setting" <<<"$out" && ok "thinksmart-screen $setting" || no "thinksmart-screen expected $setting"
         done
     else

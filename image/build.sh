@@ -37,6 +37,8 @@ CONFIG=${1:-$REPO/image/config.env}
 [ -r "$CONFIG" ] || { echo "missing $CONFIG (copy image/config.env.example)" >&2; exit 1; }
 # shellcheck disable=SC1090
 . "$CONFIG"
+# shellcheck source=image/keyboard-backend.sh
+. "$REPO/image/keyboard-backend.sh"
 
 DEVICE_HOSTNAME=${DEVICE_HOSTNAME:-thinksmart}
 TIMEZONE=${TIMEZONE:-Etc/UTC}
@@ -57,6 +59,7 @@ AIRPLAY=${AIRPLAY:-0}
 CAMERA=${CAMERA:-0}
 DESKTOP=${DESKTOP:-1}
 DESKTOP_SHELL=${DESKTOP_SHELL:-mobile}
+DESKTOP_KEYBOARD=$(keyboard_backend_resolve "$DESKTOP" ${DESKTOP_KEYBOARD+"$DESKTOP_KEYBOARD"}) || exit 1
 ALLOW_UNMANAGED=${ALLOW_UNMANAGED:-0}
 DEBIAN_MIRROR=${DEBIAN_MIRROR:-http://deb.debian.org/debian}
 cd "$REPO"
@@ -120,6 +123,13 @@ CAMERA_SOURCES=etc/apt/sources.list.d/debian-backports.sources
 # and ncurses-term make top/htop/ssh clients work with the terminal types used on the device.
 DESKTOP_PACKAGES="labwc wvkbd foot foot-terminfo ncurses-term htop wayvnc adwaita-icon-theme
   fonts-wqy-microhei libgtk-4-1 wtype grim"
+case "$DESKTOP_KEYBOARD" in
+    stock) ;;
+    touch-ime)
+        DESKTOP_PACKAGES="$DESKTOP_PACKAGES libwayland-client0 libpango-1.0-0 libpangocairo-1.0-0
+            libcairo2 libxkbcommon0 libglib2.0-0t64" ;;
+    *) echo "DESKTOP_KEYBOARD must be stock or touch-ime" >&2; exit 1 ;;
+esac
 case "$DESKTOP_SHELL" in
     classic) DESKTOP_PACKAGES="$DESKTOP_PACKAGES rofi waybar"; desktop_name=labwc/rofi/waybar ;;
     mobile) DESKTOP_PACKAGES="$DESKTOP_PACKAGES dbus-user-session libgtk4-layer-shell0 libgtk-3-0t64 wlr-randr
@@ -214,6 +224,12 @@ case "$DESKTOP" in
         done ;;
     *)  echo "DESKTOP must be 0 or 1" >&2; exit 1 ;;
 esac
+keyboard_backend_resolve "$DESKTOP" "$DESKTOP_KEYBOARD" >/dev/null || exit 1
+if [ "$DESKTOP_KEYBOARD" = touch-ime ]; then
+    [ -d "$P/touch-ime" ] || { echo "DESKTOP_KEYBOARD=touch-ime but no $P/touch-ime: build it with desktop/ime/build-parts.sh" >&2; exit 1; }
+    bash "$REPO/desktop/ime/verify-engine.sh" "$P/touch-ime"
+    kb_version=$(head -n1 "$P/touch-ime/VERSION")
+fi
 for f in boot.tar modules-$KVER.tar firmware.tar ucm.tar snd-soc-tas5782m.ko; do
     [ -s "$P/$f" ] || { echo "missing $P/$f (see docs/kernel.md)" >&2; exit 1; }
 done
@@ -638,6 +654,34 @@ if [ "$DESKTOP" = 1 ]; then
     install -m 0755 "$P/thinksmart-settings" "$R/usr/local/bin/thinksmart-settings"
     mkdir -p "$R/usr/local/share/locale/zh_CN/LC_MESSAGES"
     install -m 0644 "$P/thinksmart-settings.zh_CN.mo" "$R/usr/local/share/locale/zh_CN/LC_MESSAGES/thinksmart-settings.mo"
+    mkdir -p "$R/etc/thinksmart"
+    if [ "$DESKTOP_KEYBOARD" = touch-ime ]; then
+        mkdir -p "$R/usr/local/lib/thinksmart-ime" "$R/usr/local/share/thinksmart-ime" \
+            "$R/usr/local/share/doc/thinksmart-ime"
+        : > "$R/usr/local/share/doc/thinksmart-ime/INSTALLED.sha256"
+        installed_file() {  # installed_file SRC DEST-UNDER-V
+            install -m "$1" "$P/touch-ime/$2" "$R/${3}" || return 1
+            printf '%s  %s\n' "$(sha256sum "$P/touch-ime/$2" | cut -d' ' -f1)" "$3" >> "$R/usr/local/share/doc/thinksmart-ime/INSTALLED.sha256"
+        }
+        installed_file 0644 VERSION usr/local/share/doc/thinksmart-ime/VERSION
+        installed_file 0755 bin/thinksmart-ime usr/local/bin/thinksmart-ime
+        installed_file 0755 bin/thinksmart-ime-control usr/local/bin/thinksmart-ime-control
+        installed_file 0755 bin/msime-abi-check usr/local/lib/thinksmart-ime/abi-check
+        installed_file 0755 bin/engine-runner usr/local/lib/thinksmart-ime/engine-runner
+        installed_file 0755 lib/libmsime_engine.so usr/local/lib/thinksmart-ime/libmsime_engine.so
+        for f in msime-pinyin.db msime-english.db msime-bigram.bin msime-trigram.bin msime-scowl_Copyright.txt README.md; do
+            installed_file 0644 "share/$f" "usr/local/share/thinksmart-ime/$f"
+        done
+        doclist=$(mktemp)
+        (cd "$P/touch-ime/doc" && find . -type f | sort) > "$doclist"
+        while IFS= read -r f; do
+            rel=${f#./}
+            mkdir -p "$R/usr/local/share/doc/thinksmart-ime/$(dirname "$rel")"
+            installed_file 0644 "doc/$rel" "usr/local/share/doc/thinksmart-ime/$rel"
+        done < "$doclist"
+        rm -f "$doclist"
+    fi
+    printf 'backend=%s\nsuggestions=1\n' "$DESKTOP_KEYBOARD" > "$R/etc/thinksmart/keyboard.conf"
     in_chroot systemctl set-default graphical.target
     in_chroot systemctl mask getty@tty1.service
     # foot used to expose xterm-kitty to applications; ncurses-term only has kitty. Keep the compatibility link.
@@ -679,6 +723,7 @@ Debian: $(cat "$R/etc/debian_version") arm64 (systemd $(in_chroot dpkg-query -W 
 kernel: $KVER (postmarketOS linux-postmarketos-qcom-msm8953, frozen), postmarketOS initramfs
 Mesa: $(in_chroot dpkg-query -W -f='${Version}' mesa-freedreno) (mesa-freedreno, freedreno only, libglvnd vendor)
 desktop: $([ "$DESKTOP" = 1 ] && echo "$desktop_name (DESKTOP=1)" || echo off)
+keyboard: $([ "$DESKTOP" = 1 ] && echo "$DESKTOP_KEYBOARD${kb_version:+ ($kb_version)}" || echo off)
 preseeded Wi-Fi profile: $expect_wifi
 preseeded ssh authorized keys: $expect_keys
 preseeded root password: $expect_root

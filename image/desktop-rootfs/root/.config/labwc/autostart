@@ -6,3 +6,4 @@
 waybar >/dev/null 2>&1 &
 wayvnc -r 127.0.0.1 >/dev/null 2>&1 &
 /usr/local/sbin/thinksmart-launcher-watchdog >/dev/null 2>&1 &
+/usr/local/bin/thinksmart-keyboard-session >/dev/null 2>&1 &

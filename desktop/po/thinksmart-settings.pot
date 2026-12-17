@@ -18,6 +18,30 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 
 #: src/thinksmart-settings.c:284 src/thinksmart-settings.c:930
+msgid "Keyboard"
+msgstr ""
+
+msgid "Input method"
+msgstr ""
+
+msgid "Stock keyboard (wvkbd)"
+msgstr ""
+
+msgid "Touch keyboard (Pinyin / English)"
+msgstr ""
+
+msgid "Chinese and English suggestions"
+msgstr ""
+
+msgid "Turn off suggestions to type letters without Pinyin conversion or English completion."
+msgstr ""
+
+msgid "Touch keyboard is not installed"
+msgstr ""
+
+msgid "Could not save keyboard settings"
+msgstr ""
+
 msgid "Display"
 msgstr ""
 

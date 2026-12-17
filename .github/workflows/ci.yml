@@ -67,7 +67,7 @@ jobs:
           bash desktop/tests/idle-deadline.sh
           python3 desktop/tests/test-observe-shell.py
           python3 desktop/tests/test-panel-watch.py
-          PARTS_DIR=$PWD/out ./desktop/build.sh
+          DESKTOP_KEYBOARD=stock PARTS_DIR=$PWD/out ./desktop/build.sh
       - name: Check
         run: |
           for f in thinksmart-shell thinksmart-launcher-watchdog thinksmart-screen thinksmart-settings; do
@@ -97,6 +97,38 @@ jobs:
             out/thinksmart-settings
             out/thinksmart-settings.zh_CN.mo
           if-no-files-found: error
+
+  keyboard:
+    name: Desktop keyboard backend matrix (stock/touch-ime, desktop on/off)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build keyboard frontend
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libwayland-bin libpango1.0-dev libxkbcommon-dev
+          bash desktop/ime/build-ui.sh "$RUNNER_TEMP/ime"
+      - name: Host core and configuration checks
+        run: |
+          bash desktop/tests/ime/run.sh
+          bash image/test-keyboard-config.sh
+      - name: Matrix (two desktops x two backends, desktop off)
+        run: |
+          for shell in mobile classic; do
+            for backend in stock touch-ime; do
+              echo "== $shell $backend"
+              DESKTOP=1 DESKTOP_SHELL=$shell DESKTOP_KEYBOARD=$backend bash desktop/tests/ime/test-image-config.sh
+            done
+          done
+          echo "== desktop off"
+          DESKTOP=0 DESKTOP_KEYBOARD=stock bash desktop/tests/ime/test-image-config.sh
+          if DESKTOP=0 DESKTOP_KEYBOARD=touch-ime bash desktop/tests/ime/test-image-config.sh >/dev/null 2>&1; then
+            echo "DESKTOP=0 accepted touch-ime" >&2
+            exit 1
+          fi
 
   driver:
     name: Kernel modules for 7.1.3-msm8953 (TAS5782M, VCNL4000, venus, q6asm, DMIC, poweroff, S5KC505A) and DTBs

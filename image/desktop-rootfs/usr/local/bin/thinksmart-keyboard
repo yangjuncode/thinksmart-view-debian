@@ -1,18 +1,46 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
-visible=${XDG_RUNTIME_DIR:-/run/user/0}/thinksmart-keyboard.visible
-pids=$(pidof wvkbd-mobintl || true)
-if [ -z "$pids" ]; then
-    rm -f "$visible"
-    [ "${1:-}" != hide ] || exit 1
-    setsid wvkbd-mobintl </dev/null >/dev/null 2>&1 &
-    touch "$visible"
-elif [ -f "$visible" ]; then
-    for pid in $pids; do kill -USR1 "$pid"; done
-    rm -f "$visible"
-else
-    [ "${1:-}" != hide ] || exit 1
-    for pid in $pids; do kill -USR2 "$pid"; done
-    touch "$visible"
+cmd=${1:-toggle}
+case "$cmd" in
+    toggle|show|hide|status|switch|reload) ;;
+    *) echo "usage: thinksmart-keyboard [toggle|show|hide|status]" >&2; exit 2 ;;
+esac
+rt=${XDG_RUNTIME_DIR:-/run/user/0}
+d=$(printf '%s' "${WAYLAND_DISPLAY:-wayland-0}" | tr -c 'A-Za-z0-9_.-' '_')
+s=$(printf '%s' "${THINKSMART_SEAT:-seat0}" | tr -c 'A-Za-z0-9' '_')
+key=$rt/ime-$d-$s
+bin=/usr/local/bin
+ctl=$bin/thinksmart-ime-control
+if [ "$cmd" = switch ]; then
+    "$bin/thinksmart-keyboard-stock" hide || :
+    if grep -qsx 'backend=touch-ime' /etc/thinksmart/keyboard.conf; then
+        rm -f "$key.stock"
+    else
+        "$ctl" quit >/dev/null 2>&1 || :
+        session=$(stat -Lc '%d-%i' "${WAYLAND_DISPLAY:-$rt/wayland-0}" 2>/dev/null || true)
+        [ -n "$session" ] && printf '%s\n' "$session" > "$key.stock"
+    fi
+    exit 0
 fi
+if [ "$cmd" = reload ]; then
+    "$ctl" reload >/dev/null 2>&1 || :
+    exit 0
+fi
+if ! grep -qsx 'backend=touch-ime' /etc/thinksmart/keyboard.conf || [ -f "$key.stock" ] ||
+    [ ! -x "$ctl" ] || [ ! -x "$bin/thinksmart-ime" ]; then
+    exec "$bin/thinksmart-keyboard-stock" "$cmd"
+fi
+case "$cmd" in
+    hide|status) exec "$ctl" "$cmd" ;;
+esac
+if "$ctl" status >/dev/null 2>&1; then exec "$ctl" "$cmd"; fi
+setsid "$bin/thinksmart-keyboard-session" </dev/null >/dev/null 2>&1 &
+i=0
+while [ "$i" -lt 20 ]; do
+    if [ -f "$key.stock" ]; then exec "$bin/thinksmart-keyboard-stock" show; fi
+    if "$ctl" status >/dev/null 2>&1; then exec "$ctl" show; fi
+    sleep 0.025
+    i=$((i + 1))
+done
+exit 1

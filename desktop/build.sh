@@ -8,6 +8,10 @@ set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${PARTS_DIR:-$REPO/image/parts}
+DESKTOP=${DESKTOP:-1}
+# shellcheck source=../image/keyboard-backend.sh
+. "$REPO/image/keyboard-backend.sh"
+DESKTOP_KEYBOARD=$(keyboard_backend_resolve "$DESKTOP" ${DESKTOP_KEYBOARD+"$DESKTOP_KEYBOARD"}) || exit 1
 W=${DESKTOP_WORK:-/tmp/thinksmart-desktop-build}
 CC=${AARCH64_CC:-aarch64-linux-gnu-gcc}
 STRIP=${AARCH64_STRIP:-aarch64-linux-gnu-strip}
@@ -73,3 +77,6 @@ echo "built: $OUT/thinksmart-shell"
 echo "built: $OUT/thinksmart-launcher-watchdog"
 echo "built: $OUT/thinksmart-screen"
 echo "built: $OUT/thinksmart-settings"
+if [ "$DESKTOP_KEYBOARD" = touch-ime ]; then
+    PARTS_DIR="$OUT" IME_PREFIX=/usr/local "$REPO/desktop/ime/build-parts.sh"
+fi
