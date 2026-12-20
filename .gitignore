@@ -29,3 +29,4 @@ driver/*/.*.cmd
 driver/*/Module.symvers
 driver/*/modules.order
 build/
+/test/wake-81-*/

@@ -231,6 +231,11 @@ VOICE_AEC_IMG=0
 if grep -q '^audio: voice enhancement (VOICE_AEC=1,' "$V/etc/thinksmart-version"; then
     VOICE_AEC_IMG=1
 fi
+if out=$(bash "$(dirname "$0")/wake-image.sh" verify "$V" "$VOICE_AEC_IMG" 2>&1); then
+    ok "wake word: $out"
+else
+    no "wake word: $out"
+fi
 if [ "$VOICE_AEC_IMG" = 0 ]; then
     check "softvol speaker in /etc/asound.conf" grep -q 'Master Playback Volume' "$V/etc/asound.conf"
 fi

@@ -1,0 +1,52 @@
+{
+  "stage": "synthetic-feasibility-only",
+  "versions": {
+    "torch": "2.7.1+cpu",
+    "numpy": "2.2.6",
+    "scipy": "1.15.3",
+    "soundfile": "0.13.1",
+    "kaldi-native-fbank": "1.22.3",
+    "pnnx": "20250430",
+    "ncnn": "20261020",
+    "ncnn_host_reference": "20250503",
+    "espeak-ng": "1.52.0"
+  },
+  "frontend": {
+    "sample_rate": 16000, "format": "S16_LE", "channels": 1,
+    "window": "povey", "frame_samples": 400, "hop_samples": 160,
+    "fft_size": 512, "dither": 0, "snip_edges": true, "remove_dc": true,
+    "preemphasis": 0.97, "mel_bins": 80, "low_hz": 20, "high_hz": 8000,
+    "log_power_floor": 1.1920928955078125e-7
+  },
+  "kws": {
+    "keyword": "xiaohong", "cache": [48, 126], "frames_per_call": 2,
+    "threshold": 0.65, "confirm_ms": 40, "dedup_ms": 2000,
+    "anchor": "first_threshold_frame_end", "anchor_offset_ms": null
+  },
+  "speaker": {
+    "model": "iic/speech_campplus_sv_zh-cn_16k-common", "revision": "v1.0.0",
+    "feature_version": 1, "cmn": true, "dimensions": 192, "normalize": "l2",
+    "min_ms": 400, "max_ms": 1350
+  },
+  "target": {
+    "architecture": "armv8-a", "ncnn_arm82": false, "runtime_cpu": false,
+    "openmp": false, "vulkan": false, "threads": 1,
+    "fp16_storage": false, "fp16_arithmetic": false, "int8_inference": false
+  },
+  "sha256": {
+    "ncnn-20261020.tar.gz": "968d8d8e65ccadc803322f8238736176e0f9c929fcf484895f58a63e6b227127",
+    "ncnn-20250503.tar.gz": "3afea4cf092ce97d06305b72c6affbcfb3530f536ae8e81a4f22007d82b729e9",
+    "kws.pt": "9b0d0b8a8ea769428bb889f25fc571cf7f327d512b4357eb8b065c05bf80249b",
+    "campplus.bin": "3388cf5fd3493c9ac9c69851d8e7a8badcfb4f3dc631020c4961371646d5ada8",
+    "export/kws.bin": "dd93ee4b0987680de7519ff76deff8554715b3ac1bcf73840b909eb03b264575",
+    "export/kws.param": "90286615241a44f271b4ef9663a9b1d5a702ef004179641c8b3f2a70eb3cc46d",
+    "export/campplus.bin": "4ea853f704d8c99798481f711c9235c8e7b478bc05345724697c1e10a3403061",
+    "export/campplus.param": "11861b80ae67f1b669c1bb8423608b66228288b6c29471daf11b68ec19abae06",
+    "export/input.s16": "d93a95e9b0862dfc17808c665891af3b4f29c379ca62e2cf688e133bebe7ee48",
+    "export/kws.f32": "15e0af581ae2c67a9342a32cd3f805177f608b6250265343ad9c45fcc8681faf",
+    "export/campplus-38.f32": "6c1ce3c6fa3439614325b0eb8e711e98d2d630a96f933159e2891d9ce1eabad7",
+    "export/campplus-79.f32": "7f5faac52550fd641e5ebfccd5911aa2c36a76b775c1c861e3cf210b7d7c77f1",
+    "export/campplus-100.f32": "9ed47b54dfb33b6099210dbc226e9a05b99ef4a0e7c25595ac9897d06be5dd7b",
+    "export/campplus-133.f32": "44780bf09e0fa93be0e5ecc72ff8d968ea7fe2536d7ce7d50c1a6eb1eb018251"
+  }
+}

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=ThinkSmart wake word and family speaker identification (ncnn)
+ConditionUser=root
+After=pipewire.service wireplumber.service thinksmart-audio-control.service
+Wants=thinksmart-audio-control.service
+Requires=pipewire.service
+
+[Service]
+Type=dbus
+BusName=org.thinksmart.Wake1
+ExecStart=/usr/local/bin/thinksmart-wakeword /var/lib/thinksmart/wakeword/wakeword.json
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+Nice=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -67,7 +67,8 @@ GTK4_LIBS=$("$PKGCONFIG" --libs gtk4)
 # pkg-config output must split into individual compiler/linker arguments.
 # shellcheck disable=SC2086
 "$CC" -O2 -Wall -Wextra -Werror -fPIE -DGETTEXT_PACKAGE=\"thinksmart-settings\" \
-    $GTK4_CFLAGS "$REPO/desktop/src/thinksmart-settings.c" -o "$W/thinksmart-settings" $GTK4_LIBS
+    $GTK4_CFLAGS "$REPO/desktop/src/thinksmart-settings.c" "$REPO/desktop/src/settings-voice.c" \
+    -o "$W/thinksmart-settings" $GTK4_LIBS -lm
 "$STRIP" "$W/thinksmart-settings"
 install -m 0755 "$W/thinksmart-settings" "$OUT/thinksmart-settings"
 msgfmt --check -o "$W/thinksmart-settings.zh_CN.mo" "$REPO/desktop/po/zh_CN.po"

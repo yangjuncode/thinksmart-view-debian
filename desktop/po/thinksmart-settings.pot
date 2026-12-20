@@ -309,3 +309,319 @@ msgstr ""
 #: src/thinksmart-settings.c:932
 msgid "USB"
 msgstr ""
+
+#: src/thinksmart-settings.c:1221 src/settings-voice.c:686
+msgid "Voice"
+msgstr ""
+
+#: src/settings-voice.c:687
+msgid "Wake word"
+msgstr ""
+
+#: src/settings-voice.c:688
+msgid "Keyword"
+msgstr ""
+
+#: src/settings-voice.c:689
+msgid "Sensitivity threshold"
+msgstr ""
+
+#: src/settings-voice.c:690
+msgid "A lower threshold reacts to softer speech but also to more noise."
+msgstr ""
+
+#: src/settings-voice.c:188
+msgid "Service not running"
+msgstr ""
+
+#: src/settings-voice.c:190
+msgid "Listening now"
+msgstr ""
+
+#: src/settings-voice.c:190
+msgid "Not listening"
+msgstr ""
+
+#: src/settings-voice.c:192
+msgid "On"
+msgstr ""
+
+#: src/settings-voice.c:192
+msgid "Off"
+msgstr ""
+
+#: src/settings-voice.c:196
+msgid "The wake word service is not running, so nothing can be changed."
+msgstr ""
+
+#: src/settings-voice.c:199
+msgid "The installed model has no calibrated speaker boundaries, so family voiceprints are unavailable."
+msgstr ""
+
+#: src/settings-voice.c:201
+msgid "No voiceprint is enrolled yet. Enroll one on the device first."
+msgstr ""
+
+#: src/settings-voice.c:203
+msgid "Only the energy gate is in use: no separate speech detector is installed."
+msgstr ""
+
+#: src/settings-voice.c:694
+msgid "Family voiceprints"
+msgstr ""
+
+#: src/settings-voice.c:695
+msgid "Recognize family voices"
+msgstr ""
+
+#: src/settings-voice.c:696
+msgid "Allow guests to wake it"
+msgstr ""
+
+#: src/settings-voice.c:697
+msgid "Keep the voice model in memory"
+msgstr ""
+
+#: src/settings-voice.c:229
+msgid "The voiceprint model or database is unavailable."
+msgstr ""
+
+#: src/settings-voice.c:313
+msgid "Confirmation window (ms)"
+msgstr ""
+
+#: src/settings-voice.c:315
+msgid "Repeat suppression (ms)"
+msgstr ""
+
+#: src/settings-voice.c:317
+msgid "Energy gate level (dBFS)"
+msgstr ""
+
+#: src/settings-voice.c:319
+msgid "Audio kept before speech (ms)"
+msgstr ""
+
+#: src/settings-voice.c:321
+msgid "Gate hold after speech (ms)"
+msgstr ""
+
+#: src/settings-voice.c:323
+msgid "Voice match threshold"
+msgstr ""
+
+#: src/settings-voice.c:325
+msgid "Minimum gap between candidates"
+msgstr ""
+
+#: src/settings-voice.c:327
+msgid "Shortest keyword (ms)"
+msgstr ""
+
+#: src/settings-voice.c:329
+msgid "Longest keyword (ms)"
+msgstr ""
+
+#: src/settings-voice.c:331
+msgid "Shortest voiced part (ms)"
+msgstr ""
+
+#: src/settings-voice.c:700
+msgid "Advanced"
+msgstr ""
+
+#: src/settings-voice.c:706
+msgid "Recommended values"
+msgstr ""
+
+#: src/settings-voice.c:705
+msgid "Apply"
+msgstr ""
+
+#: src/settings-voice.c:583
+msgid "Nothing changed."
+msgstr ""
+
+#: src/settings-voice.c:512
+msgid "Applied."
+msgstr ""
+
+#: src/settings-voice.c:515
+msgid "The service rejected these settings."
+msgstr ""
+
+#: src/settings-voice.c:358
+msgid "Could not read the wake word service."
+msgstr ""
+
+#: src/settings-voice.c:630
+msgid "Load recommended values?"
+msgstr ""
+
+#: src/settings-voice.c:632
+msgid "Thresholds and timing return to the model defaults. Enrolled voiceprints are kept."
+msgstr ""
+
+#: src/settings-voice.c:626
+msgid "Load"
+msgstr ""
+
+#: src/settings-voice.c:615
+msgid "Recommended values loaded. Tap Apply to save them."
+msgstr ""
+
+#: src/settings-voice.c:1418
+msgid "Members"
+msgstr ""
+
+#: src/settings-voice.c:1434
+msgid "Member"
+msgstr ""
+
+#: src/settings-voice.c:1026
+msgid "New member…"
+msgstr ""
+
+#: src/settings-voice.c:1422 src/settings-voice.c:1435
+msgid "Name"
+msgstr ""
+
+#: src/settings-voice.c:1423 src/settings-voice.c:1436
+msgid "Identifier"
+msgstr ""
+
+#: src/settings-voice.c:1437
+msgid "Samples"
+msgstr ""
+
+#: src/settings-voice.c:1427
+msgid "Enroll"
+msgstr ""
+
+#: src/settings-voice.c:1429
+msgid "Re-enroll"
+msgstr ""
+
+#: src/settings-voice.c:1428
+msgid "Save voiceprint"
+msgstr ""
+
+#: src/settings-voice.c:1432
+msgid "Cancel enrollment"
+msgstr ""
+
+#: src/settings-voice.c:1433
+msgid "Delete member"
+msgstr ""
+
+#: src/settings-voice.c:1431
+msgid "Replace the template of the selected member for this keyword."
+msgstr ""
+
+#: src/settings-voice.c:1055
+msgid "Voiceprint saved."
+msgstr ""
+
+#: src/settings-voice.c:1055
+msgid "Enrollment ended."
+msgstr ""
+
+#: src/settings-voice.c:1074
+msgid "No keyword was heard. Say the wake word again."
+msgstr ""
+
+#: src/settings-voice.c:1076
+msgid "Enrollment rejected: %s"
+msgstr ""
+
+#: src/settings-voice.c:1078
+msgid "Samples %u of %u"
+msgstr ""
+
+#: src/settings-voice.c:1171
+msgid "Apply the selected keyword before enrolling with it."
+msgstr ""
+
+#: src/settings-voice.c:1175
+msgid "Enter a name and an identifier first."
+msgstr ""
+
+#: src/settings-voice.c:1179
+msgid "Select an existing member to enroll again."
+msgstr ""
+
+#: src/settings-voice.c:1186
+msgid "This identifier is already used by another member."
+msgstr ""
+
+#: src/settings-voice.c:1298
+msgid "The service refused to delete this member."
+msgstr ""
+
+#: src/settings-voice.c:1312
+msgid "Delete"
+msgstr ""
+
+#: src/settings-voice.c:1324
+msgid "Delete this voiceprint?"
+msgstr ""
+
+#: src/settings-voice.c:1320
+msgid "This is the last template for the current keyword while members only wake it. Allow guests first or enroll another member."
+msgstr ""
+
+#: src/settings-voice.c
+msgid "Import wake word"
+msgstr ""
+
+#: src/settings-voice.c
+msgid "Wake word packages"
+msgstr ""
+
+#: src/settings-voice.c
+msgid "Imported %s. Select it and press Apply to use it."
+msgstr ""
+
+#: src/settings-voice.c
+msgid "Could not import the wake word."
+msgstr ""
+
+#: src/settings-voice.c
+msgid "The file is empty."
+msgstr ""
+
+#: src/settings-voice.c
+msgid "The file is too large."
+msgstr ""
+
+#: src/settings-voice.c
+msgid "The file is not a usable wake word package."
+msgstr ""
+
+#: src/settings-voice.c
+msgid "Could not read the file."
+msgstr ""
+
+#: src/settings-voice.c
+msgid "The service is not running."
+msgstr ""
+
+#: src/settings-voice.c
+msgid "The wake word cannot be imported right now."
+msgstr ""
+
+#: src/settings-voice.c
+msgid "This wake word needs family recognition and keeping the model in memory off. Turn them off and apply first."
+msgstr ""
+
+#: src/settings-voice.c
+msgid "Wake word name unavailable"
+msgstr ""
+
+#: src/settings-voice.c
+msgid "Incompatible voiceprints were set aside. Enroll family voices again."
+msgstr ""
+
+#: src/settings-voice.c
+msgid "Only enrolled family members can wake it. Allow guests first or enroll a family member."
+msgstr ""

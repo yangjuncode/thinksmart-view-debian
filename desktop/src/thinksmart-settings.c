@@ -13,11 +13,16 @@
 #include <glib/gi18n.h>
 #include <gtk/gtk.h>
 
+#include "settings-voice.h"
+
 #ifndef SCREENCTL
 #define SCREENCTL "/usr/local/sbin/thinksmart-screen"
 #endif
 #ifndef KEYBOARD_BIN
 #define KEYBOARD_BIN "/usr/local/bin/"
+#endif
+#ifndef VOICE_WAKE_BIN
+#define VOICE_WAKE_BIN "/usr/local/bin/thinksmart-wakeword"
 #endif
 #define NMCLI "/usr/bin/nmcli"
 #define SYSTEMCTL "/usr/bin/systemctl"
@@ -1212,6 +1217,8 @@ static void show_page(GtkApplication *gtk_app, const char *page)
     gtk_stack_add_titled(GTK_STACK(stack), wifi_page, "wifi", _("Wi-Fi"));
     gtk_stack_add_titled(GTK_STACK(stack), usb_page, "usb", _("USB"));
     gtk_stack_add_titled(GTK_STACK(stack), build_keyboard_page(app), "keyboard", _("Keyboard"));
+    if (g_file_test(VOICE_WAKE_BIN, G_FILE_TEST_IS_EXECUTABLE))
+        gtk_stack_add_titled(GTK_STACK(stack), build_voice_page(), "voice", _("Voice"));
     app->stack = GTK_STACK(stack);
     gtk_stack_set_visible_child_name(app->stack, page);
     switcher = gtk_stack_switcher_new();

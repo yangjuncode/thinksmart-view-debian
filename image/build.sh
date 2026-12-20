@@ -60,6 +60,8 @@ CAMERA=${CAMERA:-0}
 DESKTOP=${DESKTOP:-1}
 DESKTOP_SHELL=${DESKTOP_SHELL:-mobile}
 DESKTOP_KEYBOARD=$(keyboard_backend_resolve "$DESKTOP" ${DESKTOP_KEYBOARD+"$DESKTOP_KEYBOARD"}) || exit 1
+VOICE_WAKE=${VOICE_WAKE-0}
+bash "$REPO/image/wake-image.sh" options "$VOICE_WAKE" "${VOICE_AEC-0}" "${WAKE_MODEL_VERSION-}" || exit 1
 ALLOW_UNMANAGED=${ALLOW_UNMANAGED:-0}
 DEBIAN_MIRROR=${DEBIAN_MIRROR:-http://deb.debian.org/debian}
 cd "$REPO"
@@ -277,6 +279,7 @@ case "${SHARED_PLAYBACK:-0}" in
 esac
 VOICE_PACKAGES="pipewire pipewire-bin pipewire-alsa wireplumber libpipewire-0.3-modules libspa-0.2-modules
   libwebrtc-audio-processing-1-3 dbus-user-session"
+[ "$VOICE_WAKE" = 0 ] || VOICE_PACKAGES="$VOICE_PACKAGES libjson-c5 libstdc++6"
 if [ "$VOICE_AEC" = 1 ]; then
     [ "$Q6ASM" = 1 ] || { echo "VOICE_AEC=1 needs the rebuilt q6asm and q6asm-dai pair (driver/q6asm)" >&2; exit 1; }
     for p in 0001 0002 0003 0004 0005 0006; do
@@ -332,6 +335,9 @@ fi
 if [ -n "$CUSTOMIZE" ]; then
     CUSTOMIZE=$(cd "$(dirname "$CUSTOMIZE")" && pwd)/$(basename "$CUSTOMIZE")
     [ -r "$CUSTOMIZE" ] || { echo "CUSTOMIZE script $CUSTOMIZE not found" >&2; exit 1; }
+fi
+if [ "$VOICE_WAKE" = 1 ]; then
+    bash "$REPO/image/wake-image.sh" preflight "$P" "$WAKE_MODEL_VERSION" || exit 1
 fi
 mkdir -p "$C/apt/partial" "$OUT"
 
@@ -491,6 +497,19 @@ if [ "$VOICE_AEC" = 1 ]; then
     grep -q '^VOICE_AEC=1$' "$R/etc/default/thinksmart-audio" ||
         printf '\n# VOICE_AEC=1 (image/build.sh): PipeWire owns playback; thinksmart-audio skips softvol\nVOICE_AEC=1\n' \
             >> "$R/etc/default/thinksmart-audio"
+fi
+if [ "$VOICE_WAKE" = 1 ]; then
+    install_template "$REPO/image/wake-rootfs"
+    bash "$REPO/image/wake-image.sh" install "$P" "$WAKE_MODEL_VERSION" "$R" || exit 1
+    got=$(in_chroot /usr/local/bin/thinksmart-wakeword --verify-package \
+        "/usr/local/share/thinksmart/wakeword/$WAKE_MODEL_VERSION")
+    [ "$got" = "$WAKE_MODEL_VERSION" ] ||
+        { echo "verify-package reported '$got' instead of $WAKE_MODEL_VERSION" >&2; exit 1; }
+    ln -sfn "$WAKE_MODEL_VERSION" "$R/usr/local/share/thinksmart/wakeword/current"
+    ln -sf ../thinksmart-wakeword.service "$R/etc/systemd/user/default.target.wants/thinksmart-wakeword.service"
+    install -d -m 0700 "$R/var/lib/thinksmart/wakeword"
+    in_chroot /usr/local/bin/thinksmart-wakeword --print-defaults > "$R/var/lib/thinksmart/wakeword/wakeword.json"
+    chmod 0600 "$R/var/lib/thinksmart/wakeword/wakeword.json"
 fi
 if [ "$SHARED_PLAYBACK" = 1 ] && [ "$VOICE_AEC" = 0 ]; then
     bash "$REPO/image/shared-playback.sh" > "$R/etc/asound.conf"
@@ -791,6 +810,7 @@ else
 fi
 [ "$Q6ASM" = 0 ] || echo "audio: q6asm and q6asm-dai rebuilt (driver/q6asm)" >> "$R/etc/thinksmart-version"
 [ "$DMIC" = 0 ] || echo "audio: msm8916-wcd-digital rebuilt and DTB with qcom,dmic-sample-rate = 2.4 MHz (driver/msm8916-wcd-digital)" >> "$R/etc/thinksmart-version"
+[ "$VOICE_WAKE" = 0 ] || echo "wake: VOICE_WAKE=1 $WAKE_MODEL_VERSION" >> "$R/etc/thinksmart-version"
 [ "$CAMERA" = 0 ] || echo "camera: s5kc505a, fdt /$CAMERA_DTB and $CAMERA_CMA (extlinux.conf.nocamera: without them), libcamera $(in_chroot dpkg-query -W -f='${Version}' libcamera0.7) (trixie-backports), /dev/dma_heap for group video" >> "$R/etc/thinksmart-version"
 rm -f "$R/usr/sbin/policy-rc.d" "$R/etc/resolv.conf"
 rm -rf "$R"/var/lib/apt/lists/* "$R"/var/cache/apt/*.bin "$R"/var/cache/apt/archives/*.deb
