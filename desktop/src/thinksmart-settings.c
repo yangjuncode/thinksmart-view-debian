@@ -973,8 +973,8 @@ static void wifi_spawn(SettingsApp *app, WifiTaskType type, const char *const *a
     {
         GSubprocessLauncher *launcher = g_subprocess_launcher_new(
             G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE);
-        /* nmcli's machine-readable fields must not depend on the user's locale. */
-        g_subprocess_launcher_setenv(launcher, "LC_ALL", "C", TRUE);
+        /* Keep nmcli's machine-readable fields stable without losing UTF-8 SSIDs. */
+        g_subprocess_launcher_setenv(launcher, "LC_ALL", "C.UTF-8", TRUE);
         task->process = g_subprocess_launcher_spawnv(launcher, (const char *const *)task->argv, &error);
         g_object_unref(launcher);
     }
