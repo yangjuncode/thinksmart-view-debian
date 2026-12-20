@@ -1227,7 +1227,6 @@ static void show_page(GtkApplication *gtk_app, const char *page)
     usb_refresh(app);
     app->usb_source = g_timeout_add(2000, usb_refresh, app);
     gtk_window_present(GTK_WINDOW(window));
-    gtk_window_maximize(GTK_WINDOW(window));
     wifi_start_scan(app);
 }
 
