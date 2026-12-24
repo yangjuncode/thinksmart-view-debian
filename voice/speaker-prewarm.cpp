@@ -10,6 +10,7 @@
 #include <spa/utils/dict.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cinttypes>
 #include <csignal>
 #include <cstdint>
@@ -26,10 +27,11 @@
 namespace {
 constexpr const char *target_sink_name = "thinksmart.aec.sink";
 constexpr const char *prewarm_node_name = "thinksmart.speaker.prewarm";
-constexpr const char *alsa_status_path = "/proc/asound/card0/pcm0p/sub0/status";
+constexpr const char *alsa_status_path = "/proc/asound/cd18781y/pcm0p/sub0/status";
 constexpr uint64_t warm_threshold_us = 1'000'000;
 constexpr uint64_t idle_release_us = 60'000'000;
 constexpr uint64_t pending_stream_us = 8'000'000;
+constexpr uint64_t stream_stall_us = 2'000'000;
 constexpr uint64_t active_tick_us = 20'000;
 constexpr uint64_t settle_tick_us = 100'000;
 constexpr uint64_t metadata_publish_us = 100'000;
@@ -59,12 +61,19 @@ bool read_alsa_running() {
     if (count <= 0)
         return false;
     buffer[count] = '\0';
-    return std::strstr(buffer, "RUNNING") != nullptr;
+    return std::strstr(buffer, "state: RUNNING") != nullptr;
 }
 
 std::string string_property(const spa_dict *props, const char *key) {
     const char *value = props ? spa_dict_lookup(props, key) : nullptr;
     return value ? value : "";
+}
+
+void remove_hook(spa_hook &hook) {
+    if (hook.link.next && hook.link.prev) {
+        spa_hook_remove(&hook);
+        hook = {};
+    }
 }
 
 struct Helper;
@@ -104,12 +113,17 @@ struct Helper {
     std::map<uint32_t, NodeInfo> nodes;
     std::map<uint32_t, NodeWatch> watchers;
 
+    uint32_t target_sink_id = PW_ID_ANY;
+    std::string target_sink_serial;
+
     pw_stream *prewarm_stream = nullptr;
     spa_hook stream_listener{};
     uint32_t prewarm_node_id = PW_ID_ANY;
+    pw_stream_state prewarm_state = PW_STREAM_STATE_UNCONNECTED;
     bool stream_error = false;
     uint64_t next_stream_retry_us = 0;
     bool prewarm_active = false;
+    uint64_t prewarm_active_since_us = 0;
     bool alsa_running = false;
     uint64_t running_since_us = 0;
     uint64_t continuous_running_us = 0;
@@ -133,14 +147,21 @@ struct Helper {
         return internal.count(node.name) != 0;
     }
 
-    static bool relevant_application(const NodeInfo &node) {
+    bool targets_aec_sink(const std::string &target) const {
+        if (target.empty() || target == target_sink_name || target == "thinksmart.hw.spk" ||
+            target == "@DEFAULT_AUDIO_SINK@")
+            return true;
+        if (target_sink_id != PW_ID_ANY && target == std::to_string(target_sink_id))
+            return true;
+        if (!target_sink_serial.empty() && target == target_sink_serial)
+            return true;
+        return false;
+    }
+
+    bool relevant_application(const NodeInfo &node) const {
         if (node.media_class != "Stream/Output/Audio" || internal_or_helper(node))
             return false;
-        if (!node.target_object.empty() && node.target_object != target_sink_name)
-            return false;
-        if (!node.node_target.empty() && node.node_target != target_sink_name)
-            return false;
-        return true;
+        return targets_aec_sink(node.target_object) && targets_aec_sink(node.node_target);
     }
 
     void wake() {
@@ -213,6 +234,10 @@ struct Helper {
             node.media_class = string_property(props, PW_KEY_MEDIA_CLASS);
             node.target_object = string_property(props, PW_KEY_TARGET_OBJECT);
             node.node_target = string_property(props, "node.target");
+            if (node.name == target_sink_name) {
+                target_sink_id = id;
+                target_sink_serial = string_property(props, PW_KEY_OBJECT_SERIAL);
+            }
             if (!node.created_us)
                 node.created_us = monotonic_us();
             nodes[id] = node;
@@ -226,13 +251,19 @@ struct Helper {
     }
 
     void registry_global_remove(uint32_t id) {
-        if (id == metadata_id) {
+        if (metadata && id == metadata_id) {
+            pw_proxy_destroy(reinterpret_cast<pw_proxy *>(metadata));
             metadata = nullptr;
             metadata_id = 0;
             metadata_synced = false;
         }
+        if (id == target_sink_id) {
+            target_sink_id = PW_ID_ANY;
+            target_sink_serial.clear();
+        }
         const auto watch = watchers.find(id);
         if (watch != watchers.end()) {
+            remove_hook(watch->second.listener);
             pw_proxy_destroy(watch->second.proxy);
             watchers.erase(watch);
         }
@@ -244,6 +275,7 @@ struct Helper {
 
     static void stream_state_changed(void *data, pw_stream_state, pw_stream_state state, const char *error) {
         auto &helper = from(data);
+        helper.prewarm_state = state;
         helper.prewarm_node_id = pw_stream_get_node_id(helper.prewarm_stream);
         if (state != PW_STREAM_STATE_ERROR)
             log_line("prewarm stream %s node=%u", pw_stream_state_as_string(state), helper.prewarm_node_id);
@@ -259,8 +291,13 @@ struct Helper {
     static void stream_process(void *data) {
         auto &helper = from(data);
         pw_buffer *buffer = pw_stream_dequeue_buffer(helper.prewarm_stream);
-        if (!buffer || !buffer->buffer || !buffer->buffer->datas || !buffer->buffer->datas[0].data)
+        if (!buffer)
             return;
+        if (!buffer->buffer || buffer->buffer->n_datas == 0 || !buffer->buffer->datas ||
+            !buffer->buffer->datas[0].data || !buffer->buffer->datas[0].chunk) {
+            pw_stream_return_buffer(helper.prewarm_stream, buffer);
+            return;
+        }
         spa_data &area = buffer->buffer->datas[0];
         size_t frames = area.maxsize / (2 * sizeof(int16_t));
         if (buffer->requested)
@@ -307,7 +344,6 @@ struct Helper {
             PW_KEY_NODE_DESCRIPTION, "ThinkSmart speaker prewarm silence",
             PW_KEY_TARGET_OBJECT, target_sink_name,
             "node.dont-fallback", "true",
-            "node.dont-reconnect", "true",
             nullptr);
         // linked to the AEC sink like any output stream, but started inactive: nothing is
         // played and the hardware stays closed until an application stream shows up
@@ -328,7 +364,7 @@ struct Helper {
         info.position[1] = SPA_AUDIO_CHANNEL_FR;
         const spa_pod *params[] = {spa_format_audio_raw_build(&builder, SPA_PARAM_EnumFormat, &info)};
         const auto flags = static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_INACTIVE |
-                                                        PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_DONT_RECONNECT);
+                                                        PW_STREAM_FLAG_MAP_BUFFERS);
         const int rc = pw_stream_connect(prewarm_stream, PW_DIRECTION_OUTPUT, PW_ID_ANY, flags, params, 1);
         if (rc < 0) {
             log_line("prewarm stream connect failed: %s", strerror(-rc));
@@ -343,12 +379,13 @@ struct Helper {
         return true;
     }
 
-    void set_prewarm_active(bool active) {
+    void set_prewarm_active(bool active, uint64_t now) {
         if (!prewarm_stream || prewarm_active == active)
             return;
         const int rc = pw_stream_set_active(prewarm_stream, active);
         if (rc >= 0) {
             prewarm_active = active;
+            prewarm_active_since_us = active ? now : 0;
             log_line("prewarm %s", active ? "active" : "paused (idle)");
         }
     }
@@ -432,14 +469,22 @@ struct Helper {
         if (running_applications)
             last_app_running_us = now;
 
+        if (prewarm_stream && prewarm_active && prewarm_state != PW_STREAM_STATE_STREAMING &&
+            prewarm_active_since_us && now - prewarm_active_since_us >= stream_stall_us) {
+            log_line("prewarm stream stalled in state %s; recreating", pw_stream_state_as_string(prewarm_state));
+            stream_error = true;
+        }
         if (stream_error && prewarm_stream) {
+            remove_hook(stream_listener);
             pw_stream_flush(prewarm_stream, false);
             pw_stream_disconnect(prewarm_stream);
             pw_stream_destroy(prewarm_stream);
             prewarm_stream = nullptr;
             prewarm_node_id = PW_ID_ANY;
+            prewarm_state = PW_STREAM_STATE_UNCONNECTED;
             stream_error = false;
             prewarm_active = false;
+            prewarm_active_since_us = 0;
             next_stream_retry_us = now + 1'000'000;
         }
         ensure_stream(now);
@@ -447,7 +492,7 @@ struct Helper {
         const bool pending_application = newest_created_us && now - newest_created_us < pending_stream_us;
         const bool retain_after_running = last_app_running_us && now - last_app_running_us < idle_release_us;
         const bool want_prewarm = running_applications || pending_application || retain_after_running;
-        set_prewarm_active(want_prewarm);
+        set_prewarm_active(want_prewarm, now);
 
         // timer policy: fast while an application stream is present (accurate one-second measurement),
         // slow while the PCM is still settling or kept running by someone else (warm/cold tracking),
@@ -481,6 +526,7 @@ struct Helper {
         if (!registry) {
             pw_thread_loop_unlock(thread_loop);
             log_line("connect to PipeWire failed");
+            shutdown();
             return false;
         }
         static const pw_core_events core_events = {
@@ -488,12 +534,15 @@ struct Helper {
             .info = nullptr,
             .done = nullptr,
             .ping = nullptr,
-            .error = [](void *data, uint32_t, int, int, const char *message) {
+            .error = [](void *data, uint32_t id, int seq, int res, const char *message) {
                 auto &helper = from(data);
-                helper.connection_lost = true;
-                log_line("pipewire connection error: %s", message ? message : "unknown");
-                // SIGTERM is blocked in every thread, so this is caught by sigwait in main
-                kill(getpid(), SIGTERM);
+                log_line("pipewire error id=%u seq=%d res=%d (%s): %s",
+                         id, seq, res, res < 0 ? strerror(-res) : "ok", message ? message : "unknown");
+                if (id == PW_ID_CORE || res == -EPIPE) {
+                    helper.connection_lost = true;
+                    // SIGTERM is blocked in every thread, so this is caught by sigwait in main
+                    kill(getpid(), SIGTERM);
+                }
             },
             .remove_id = nullptr,
             .bound_id = nullptr,
@@ -527,6 +576,7 @@ struct Helper {
             return;
         pw_thread_loop_lock(thread_loop);
         if (prewarm_stream) {
+            remove_hook(stream_listener);
             pw_stream_flush(prewarm_stream, false);
             pw_stream_disconnect(prewarm_stream);
             pw_stream_destroy(prewarm_stream);
@@ -538,6 +588,7 @@ struct Helper {
         }
         for (auto &[id, watch] : watchers) {
             (void)id;
+            remove_hook(watch.listener);
             if (watch.proxy)
                 pw_proxy_destroy(watch.proxy);
         }
@@ -551,10 +602,12 @@ struct Helper {
             metadata_synced = false;
         }
         if (registry) {
+            remove_hook(registry_listener);
             pw_proxy_destroy(reinterpret_cast<pw_proxy *>(registry));
             registry = nullptr;
         }
         if (core) {
+            remove_hook(core_listener);
             pw_core_disconnect(core);
             core = nullptr;
         }

@@ -5,6 +5,7 @@ ConditionUser=root
 After=pipewire.service wireplumber.service basic.target
 Wants=pipewire.service wireplumber.service
 Requires=pipewire.service
+PartOf=pipewire.service wireplumber.service
 
 [Service]
 ExecStart=/usr/local/bin/thinksmart-speaker-prewarm

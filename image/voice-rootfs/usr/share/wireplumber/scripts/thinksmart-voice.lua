@@ -107,7 +107,7 @@ AsyncEventHook {
             return
           end
 
-          local target_props = target.properties
+          local target_props = target.properties or {}
           local stream_name = props["node.name"] or ""
           if props["media.type"] ~= "Audio" or
               props["item.node.direction"] ~= "output" or
