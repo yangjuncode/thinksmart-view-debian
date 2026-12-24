@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Desktop Entry]
+Type=Application
+Name=TTS Test
+Name[zh_CN]=朗读测试
+Comment=NeuTTS local speech playback test
+Comment[zh_CN]=NeuTTS 本地语音朗读测试
+TryExec=/run/thinksmart-tts-demo/thinksmart-tts-demo
+Exec=/run/thinksmart-tts-demo/thinksmart-tts-demo
+Icon=audio-speakers
+Terminal=false
+Categories=Utility;

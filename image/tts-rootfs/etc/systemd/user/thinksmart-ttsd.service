@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=ThinkSmart NeuTTS text-to-speech service
+ConditionUser=root
+After=pipewire.service wireplumber.service thinksmart-audio-control.service
+Wants=thinksmart-audio-control.service
+Requires=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/thinksmart-tts/thinksmart-ttsd --assets /usr/local/share/thinksmart/tts/current --socket /run/user/0/thinksmart-tts/tts.sock
+Restart=on-failure
+RestartSec=2
+Nice=5
+UMask=0077
+# the service speaks one Unix socket only; no IPv4/IPv6 socket may be created (AF_NETLINK stays for glib)
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=default.target

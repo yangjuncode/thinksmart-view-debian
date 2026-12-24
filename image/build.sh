@@ -62,6 +62,8 @@ DESKTOP_SHELL=${DESKTOP_SHELL:-mobile}
 DESKTOP_KEYBOARD=$(keyboard_backend_resolve "$DESKTOP" ${DESKTOP_KEYBOARD+"$DESKTOP_KEYBOARD"}) || exit 1
 VOICE_WAKE=${VOICE_WAKE-0}
 bash "$REPO/image/wake-image.sh" options "$VOICE_WAKE" "${VOICE_AEC-0}" "${WAKE_MODEL_VERSION-}" || exit 1
+VOICE_TTS=${VOICE_TTS-0}
+bash "$REPO/image/tts-image.sh" options "$VOICE_TTS" "${VOICE_AEC-0}" "${TTS_MODEL_VERSION-}" || exit 1
 ALLOW_UNMANAGED=${ALLOW_UNMANAGED:-0}
 DEBIAN_MIRROR=${DEBIAN_MIRROR:-http://deb.debian.org/debian}
 cd "$REPO"
@@ -280,6 +282,7 @@ esac
 VOICE_PACKAGES="pipewire pipewire-bin pipewire-alsa wireplumber libpipewire-0.3-modules libspa-0.2-modules
   libwebrtc-audio-processing-1-3 dbus-user-session"
 [ "$VOICE_WAKE" = 0 ] || VOICE_PACKAGES="$VOICE_PACKAGES libjson-c5 libstdc++6"
+[ "$VOICE_TTS" = 0 ] || VOICE_PACKAGES="$VOICE_PACKAGES libjson-c5 libstdc++6 libglib2.0-0t64"
 if [ "$VOICE_AEC" = 1 ]; then
     [ "$Q6ASM" = 1 ] || { echo "VOICE_AEC=1 needs the rebuilt q6asm and q6asm-dai pair (driver/q6asm)" >&2; exit 1; }
     for p in 0001 0002 0003 0004 0005 0006; do
@@ -338,6 +341,9 @@ if [ -n "$CUSTOMIZE" ]; then
 fi
 if [ "$VOICE_WAKE" = 1 ]; then
     bash "$REPO/image/wake-image.sh" preflight "$P" "$WAKE_MODEL_VERSION" || exit 1
+fi
+if [ "$VOICE_TTS" = 1 ]; then
+    bash "$REPO/image/tts-image.sh" preflight "$P" "$TTS_MODEL_VERSION" || exit 1
 fi
 mkdir -p "$C/apt/partial" "$OUT"
 
@@ -513,6 +519,13 @@ if [ "$VOICE_WAKE" = 1 ]; then
     install -d -m 0700 "$R/var/lib/thinksmart/wakeword"
     in_chroot /usr/local/bin/thinksmart-wakeword --print-defaults > "$R/var/lib/thinksmart/wakeword/wakeword.json"
     chmod 0600 "$R/var/lib/thinksmart/wakeword/wakeword.json"
+fi
+if [ "$VOICE_TTS" = 1 ]; then
+    install_template "$REPO/image/tts-rootfs"
+    bash "$REPO/image/tts-image.sh" install "$P" "$TTS_MODEL_VERSION" "$R" || exit 1
+    ln -sfn "$TTS_MODEL_VERSION" "$R/usr/local/share/thinksmart/tts/current"
+    ln -sf ../thinksmart-ttsd.service "$R/etc/systemd/user/default.target.wants/thinksmart-ttsd.service"
+    install -d -m 0700 "$R/var/lib/thinksmart/tts"
 fi
 if [ "$SHARED_PLAYBACK" = 1 ] && [ "$VOICE_AEC" = 0 ]; then
     bash "$REPO/image/shared-playback.sh" > "$R/etc/asound.conf"
@@ -814,6 +827,7 @@ fi
 [ "$Q6ASM" = 0 ] || echo "audio: q6asm and q6asm-dai rebuilt (driver/q6asm)" >> "$R/etc/thinksmart-version"
 [ "$DMIC" = 0 ] || echo "audio: msm8916-wcd-digital rebuilt and DTB with qcom,dmic-sample-rate = 2.4 MHz (driver/msm8916-wcd-digital)" >> "$R/etc/thinksmart-version"
 [ "$VOICE_WAKE" = 0 ] || echo "wake: VOICE_WAKE=1 $WAKE_MODEL_VERSION" >> "$R/etc/thinksmart-version"
+[ "$VOICE_TTS" = 0 ] || echo "tts: VOICE_TTS=1 $TTS_MODEL_VERSION" >> "$R/etc/thinksmart-version"
 [ "$CAMERA" = 0 ] || echo "camera: s5kc505a, fdt /$CAMERA_DTB and $CAMERA_CMA (extlinux.conf.nocamera: without them), libcamera $(in_chroot dpkg-query -W -f='${Version}' libcamera0.7) (trixie-backports), /dev/dma_heap for group video" >> "$R/etc/thinksmart-version"
 rm -f "$R/usr/sbin/policy-rc.d" "$R/etc/resolv.conf"
 rm -rf "$R"/var/lib/apt/lists/* "$R"/var/cache/apt/*.bin "$R"/var/cache/apt/archives/*.deb

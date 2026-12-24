@@ -236,6 +236,11 @@ if out=$(bash "$(dirname "$0")/wake-image.sh" verify "$V" "$VOICE_AEC_IMG" 2>&1)
 else
     no "wake word: $out"
 fi
+if out=$(bash "$(dirname "$0")/tts-image.sh" verify "$V" "$VOICE_AEC_IMG" 2>&1); then
+    ok "tts: $out"
+else
+    no "tts: $out"
+fi
 if [ "$VOICE_AEC_IMG" = 0 ]; then
     check "softvol speaker in /etc/asound.conf" grep -q 'Master Playback Volume' "$V/etc/asound.conf"
 fi
