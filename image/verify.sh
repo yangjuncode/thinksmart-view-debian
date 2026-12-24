@@ -307,7 +307,9 @@ if [ "$VOICE_AEC_IMG" = 1 ]; then
     done
     check "VOICE_AEC=1: thinksmart-audio-control" test -x "$V/usr/local/bin/thinksmart-audio-control"
     check "VOICE_AEC=1: thinksmart-audioctl" test -x "$V/usr/local/bin/thinksmart-audioctl"
-    for f in "$V/usr/local/bin/thinksmart-audio-control" "$V/usr/local/bin/thinksmart-audioctl"; do
+    check "VOICE_AEC=1: thinksmart-speaker-prewarm" test -x "$V/usr/local/bin/thinksmart-speaker-prewarm"
+    for f in "$V/usr/local/bin/thinksmart-audio-control" "$V/usr/local/bin/thinksmart-audioctl" \
+             "$V/usr/local/bin/thinksmart-speaker-prewarm"; do
         [ -x "$f" ] && [ "$(od -An -tx1 -N4 "$f" | tr -d ' \n')" = 7f454c46 ] &&
             [ "$(od -An -tx1 -N2 -j18 "$f" | tr -d ' \n')" = b700 ] \
             && ok "VOICE_AEC=1: $(basename "$f") is an aarch64 ELF" || no "VOICE_AEC=1: $(basename "$f") not aarch64 ELF"
@@ -351,7 +353,13 @@ if [ "$VOICE_AEC_IMG" = 1 ]; then
     check "VOICE_AEC=1: dbus user service" test -s "$V/usr/lib/systemd/user/dbus.service"
     check "VOICE_AEC=1: dbus user socket" test -s "$V/usr/lib/systemd/user/dbus.socket"
     check "VOICE_AEC=1: control service unit" test -s "$V/etc/systemd/user/thinksmart-audio-control.service"
+    check "VOICE_AEC=1: speaker prewarm unit" test -s "$V/etc/systemd/user/thinksmart-speaker-prewarm.service"
+    grep -q '^ConditionUser=root$' "$V/etc/systemd/user/thinksmart-speaker-prewarm.service" \
+        && grep -q '^ExecStart=/usr/local/bin/thinksmart-speaker-prewarm$' "$V/etc/systemd/user/thinksmart-speaker-prewarm.service" \
+        && ok "speaker prewarm unit: ConditionUser=root, prewarm helper ExecStart" \
+        || no "speaker prewarm unit fields"
     for l in default.target.wants/pipewire.service default.target.wants/thinksmart-audio-control.service \
+             default.target.wants/thinksmart-speaker-prewarm.service \
              sockets.target.wants/pipewire.socket sockets.target.wants/dbus.socket \
              pipewire.service.wants/wireplumber.service; do
         [ -L "$V/etc/systemd/user/$l" ] && ok "user enable link $l" || no "user enable link $l missing"
@@ -366,6 +374,10 @@ if [ "$VOICE_AEC_IMG" = 1 ]; then
         "../thinksmart-audio-control.service" ] && [ -e "$V/etc/systemd/user/thinksmart-audio-control.service" ] \
         && ok "user enable link thinksmart-audio-control.service -> local unit" \
         || no "thinksmart-audio-control.service link target"
+    [ "$(readlink "$V/etc/systemd/user/default.target.wants/thinksmart-speaker-prewarm.service")" = \
+        "../thinksmart-speaker-prewarm.service" ] && [ -e "$V/etc/systemd/user/thinksmart-speaker-prewarm.service" ] \
+        && ok "user enable link thinksmart-speaker-prewarm.service -> local unit" \
+        || no "thinksmart-speaker-prewarm.service link target"
     check "VOICE_AEC=1: audio-ready wait helper" test -x "$V/usr/local/sbin/thinksmart-wait-audio-ready"
     inside /bin/sh -n /usr/local/sbin/thinksmart-wait-audio-ready && ok "thinksmart-wait-audio-ready syntax" \
         || no "thinksmart-wait-audio-ready syntax"
@@ -401,6 +413,10 @@ if [ "$VOICE_AEC_IMG" = 1 ]; then
     grep -q 'custom.thinksmart-voice = required' "$WP" \
         && ok "VOICE_AEC=1: thinksmart-voice.lua component required" \
         || no "VOICE_AEC=1: thinksmart-voice.lua not required"
+    grep -q 'linking/thinksmart-speaker-prewarm' "$LUA" && grep -q 'speaker-warm-updated-usec' "$LUA" \
+        && grep -q '^local cutils = require("common-utils")$' "$LUA" \
+        && ok "VOICE_AEC=1: thinksmart-voice.lua holds cold streams for speaker prewarm" \
+        || no "VOICE_AEC=1: thinksmart-voice.lua speaker prewarm hook"
 elif grep -q 'audio: shared playback (dmix)' "$V/etc/thinksmart-version"; then
     if [ "$rebuilt" = 2 ] && grep -q 'pcm "ts_shared"' "$V/etc/asound.conf" &&
         grep -q '^pcm.ts_shared {' "$V/etc/asound.conf" && grep -q 'type dmix' "$V/etc/asound.conf" &&
@@ -417,6 +433,8 @@ if [ "$VOICE_AEC_IMG" = 0 ]; then
         && ok "non-voice image: no thinksmart-voice.lua" || no "non-voice image has thinksmart-voice.lua"
     [ ! -e "$V/etc/systemd/user/thinksmart-audio-control.service" ] \
         && ok "non-voice image: no thinksmart-audio-control.service" || no "non-voice image has thinksmart-audio-control.service"
+    [ ! -e "$V/usr/local/bin/thinksmart-speaker-prewarm" ] && [ ! -e "$V/etc/systemd/user/thinksmart-speaker-prewarm.service" ] \
+        && ok "non-voice image: no speaker prewarm helper or unit" || no "non-voice image has speaker prewarm residue"
     [ ! -e "$V/etc/pipewire/pipewire.conf.d/50-thinksmart-hw.conf" ] && [ ! -e "$V/etc/pipewire/pipewire.conf.d/60-thinksmart-aec.conf" ] \
         && ok "non-voice image: no 50/60 PipeWire configs" || no "non-voice image has voice PipeWire configs"
 fi

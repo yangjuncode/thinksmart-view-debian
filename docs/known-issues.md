@@ -10,10 +10,42 @@
   Since v0.3-rc3 `/etc/asound.conf` converts everything going through `speaker` (and `default`) to S16_LE
   (`speaker_hw`); programs that open `hw:0,0` directly must use S16_LE. Where the 24-bit path breaks (q6asm, the DSP or
   the amplifier's 32-bit I2S word) is not known yet; driver/q6asm does not change formats.
-- **Amplifier power-up**: after a stream the amplifier is muted and goes to standby `standby_ms` later (default 3 s,
-  see [driver/tas5782m/README.md](../driver/tas5782m/README.md)). The first sound after standby still needs ~0.5 s for
-  the DSP firmware to load, which swallows short sounds: start them with ~600 ms of silence, raise `standby_ms`, or keep
-  the pcm open. Sounds within `standby_ms` of the previous one start at once.
+- **Speaker start-up pop or missing first words (mitigated, root cause open)**: on CD-18781Y, a 3.4 s test sentence sometimes starts
+  distorted even when all 81,600 mono samples were synthesized before playback and the player reports no underruns.
+  Five fixed-seed renders were byte-identical. Replaying the same file through `pw-cat` also showed onset loss.
+  In three alternating pairs, the first-half acoustic envelope correlation with the source (5 ms RMS windows,
+  aligned on the second half) was 0.862–0.884 without priming and 0.929–0.950 with one second of leading silence.
+  These are onset diagnostics, not a measure of pop loudness. Monitoring the speaker port itself can wake the device.
+  Keeping the output running helped, but is not an idle policy. Setting `standby_ms=-1` alone did not reliably
+  preserve the onset after the PCM closed. Both experiments were reverted; the driver default is 3000 ms.
+  The [amplifier driver](../driver/tas5782m/README.md) can take about 550 ms to reload firmware, but the exact
+  source of the pop is unconfirmed. The system fix below primes only a cold output, holds the first frames
+  until ready, keeps the output warm briefly between streams, then releases it on idle; it does not prepend
+  silence to any application request.
+
+  Shipped with VOICE_AEC=1: `thinksmart-speaker-prewarm` (voice/speaker-prewarm.cpp, a root user service) keeps a
+  silent stream linked to `thinksmart.aec.sink`. The stream is connected but inactive while the device is idle;
+  when an application output stream appears the helper activates it so the amplifier path starts running, and
+  publishes through the default PipeWire metadata whether the hardware PCM has been continuously RUNNING for
+  one second. The prewarm hook in `thinksmart-voice.lua` holds back the linking of a cold stream targeting
+  `thinksmart.aec.sink` until then (four-second timeout as a safe fallback, cancelled streams are released
+  within one polling interval); a warm stream links immediately. After 60 seconds without a running application
+  stream the silent stream is paused again and the normal suspend policy closes the PCM. The helper polls only
+  while engaged: fully idle it writes no metadata and its timer is disarmed, registry and node state events
+  wake it. There is no fade-in and no volume change anywhere. This does not cover direct ALSA or resuming an
+  already linked paused stream.
+
+  Validated first as a temporary on-device trial (not shipped): WirePlumber deferred linking a new playback
+  stream to `thinksmart.aec.sink` until a zero stream had kept the hardware PCM running for one second, and the
+  next stream linked immediately. Both low-gain test sentences sounded normal to the listener; the acoustic
+  recordings were inconclusive. Differences in the shipped version: the silent stream starts inactive instead
+  of running briefly at helper startup, a cancelled stream stops waiting instead of holding the link until the
+  timeout, and a fully idle helper does not poll. The revised helper passed silent cold, warm, idle and second
+  cold tests. During a simultaneous manual restart, a missing prewarm node caused a four-second fallback;
+  restarting the helper after WirePlumber was ready restored prewarming. To remove temporary test overrides,
+  stop the transient prewarm helper, unmount only the trial bind layers on
+  `/usr/share/wireplumber/scripts/thinksmart-voice.lua` (check `findmnt` after each), then restart the root
+  user's `wireplumber.service`.
 - **Playback does not restart after a stop or an underrun** (stock q6asm modules): after `snd_pcm_drop()` or an
   underrun followed by `snd_pcm_prepare()`, playback does not restart (nothing reaches the DSP) or the driver sends
   bogus buffers, depending on the period size; an underrun itself is never detected, and drain ends only on its

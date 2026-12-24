@@ -288,7 +288,7 @@ if [ "$VOICE_AEC" = 1 ]; then
     done
     grep -aq 'parm=volume_mode:' "$P/snd-soc-tas5782m.ko" || \
         { echo "VOICE_AEC=1 needs the TAS5782M driver with hardware volume (volume_mode); ALLOW_OLD_TAS5782M is not accepted" >&2; exit 1; }
-    for f in thinksmart-audio-control thinksmart-audioctl; do
+    for f in thinksmart-audio-control thinksmart-audioctl thinksmart-speaker-prewarm; do
         [ -x "$P/$f" ] || { echo "VOICE_AEC=1 needs $P/$f (build it with voice/Makefile)" >&2; exit 1; }
         [ "$(od -An -tx1 -N4 "$P/$f" | tr -d ' \n')" = 7f454c46 ] || { echo "$P/$f is not an ELF file" >&2; exit 1; }
         [ "$(od -An -tx1 -N2 -j18 "$P/$f" | tr -d ' \n')" = b700 ] || { echo "$P/$f is not an aarch64 ELF (build it for arm64)" >&2; exit 1; }
@@ -485,6 +485,7 @@ if [ "$VOICE_AEC" = 1 ]; then
     install_template "$REPO/image/voice-rootfs"
     install -m 0755 "$P/thinksmart-audio-control" "$R/usr/local/bin/thinksmart-audio-control"
     install -m 0755 "$P/thinksmart-audioctl" "$R/usr/local/bin/thinksmart-audioctl"
+    install -m 0755 "$P/thinksmart-speaker-prewarm" "$R/usr/local/bin/thinksmart-speaker-prewarm"
     mkdir -p "$R/var/lib/systemd/linger" "$R/etc/systemd/user/default.target.wants" \
         "$R/etc/systemd/user/sockets.target.wants" "$R/etc/systemd/user/pipewire.service.wants"
     : > "$R/var/lib/systemd/linger/root"
@@ -493,6 +494,8 @@ if [ "$VOICE_AEC" = 1 ]; then
     ln -sf ../../../../usr/lib/systemd/user/wireplumber.service "$R/etc/systemd/user/pipewire.service.wants/wireplumber.service"
     ln -sf ../thinksmart-audio-control.service \
         "$R/etc/systemd/user/default.target.wants/thinksmart-audio-control.service"
+    ln -sf ../thinksmart-speaker-prewarm.service \
+        "$R/etc/systemd/user/default.target.wants/thinksmart-speaker-prewarm.service"
     ln -sf ../../../../usr/lib/systemd/user/dbus.socket "$R/etc/systemd/user/sockets.target.wants/dbus.socket"
     grep -q '^VOICE_AEC=1$' "$R/etc/default/thinksmart-audio" ||
         printf '\n# VOICE_AEC=1 (image/build.sh): PipeWire owns playback; thinksmart-audio skips softvol\nVOICE_AEC=1\n' \
