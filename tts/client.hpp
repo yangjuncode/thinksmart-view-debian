@@ -15,6 +15,7 @@ inline constexpr const char *default_socket_path = "/run/user/0/thinksmart-tts/t
 constexpr size_t max_client_pcm_bytes = 256 * 1024 * 1024;
 
 struct ClientEvent {
+    bool ok = false;
     std::string raw_json;
     std::string event;
     std::string request_id;

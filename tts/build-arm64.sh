@@ -150,7 +150,7 @@ cmake -S "$repo/tts" -B "$build_dir" -G Ninja \
     -DNEUTTS_SOURCE="$neutts_source" \
     -DFETCHCONTENT_SOURCE_DIR_NEUTTS_PYOPENJTALK="$host_build/_deps/neutts_pyopenjtalk-src" \
     -DNORMALISER_ICU_PREFIX="$icu_prefix" \
-    -DTTS_DEMO="${TTS_DEMO:-ON}" \
+    -DTTS_SERVICE=ON -DTTS_DEMO="${TTS_DEMO:-ON}" \
     -DPKG_CONFIG_EXECUTABLE=/usr/bin/aarch64-linux-gnu-pkg-config
 cmake --build "$build_dir" --parallel "$jobs"
 CONTAINER

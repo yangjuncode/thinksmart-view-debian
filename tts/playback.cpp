@@ -71,6 +71,10 @@ struct Playback::Impl {
     std::string final_message;
 
     std::atomic<bool> linked{false};
+    const std::chrono::steady_clock::time_point link_deadline = std::chrono::steady_clock::now() + connect_timeout;
+    bool link_timed_out() const {
+        return !linked && std::chrono::steady_clock::now() >= link_deadline;
+    }
     bool stream_ready = false;
     bool started = false;
     bool draining = false;
@@ -180,7 +184,7 @@ void stream_state_changed(void *data, enum pw_stream_state, enum pw_stream_state
 
 void stream_process(void *data) {
     auto &impl = *static_cast<Playback::Impl *>(data);
-    if (impl.stop.load(std::memory_order_relaxed)) {
+    if (impl.stop.load(std::memory_order_acquire)) {
         pw_stream_flush(impl.stream, false);
         const PlaybackState state = impl.stopped_state();
         impl.finish_with(state, state == PlaybackState::deadline_exceeded ? "deadline_exceeded" : "cancelled");
@@ -438,11 +442,15 @@ bool Playback::push(std::span<const float> samples) {
             std::unique_lock lock(impl.ring_mutex);
             auto full_since = std::chrono::steady_clock::time_point{};
             while (!impl.space_locked()) {
-                if (impl.stop.load(std::memory_order_relaxed) || impl.input_finished || impl.has_failure())
+                if (impl.stop.load(std::memory_order_acquire) || impl.input_finished || impl.has_failure())
                     return false;
                 const auto now = std::chrono::steady_clock::now();
                 if (full_since == std::chrono::steady_clock::time_point{})
                     full_since = now;
+                if (impl.link_timed_out()) {
+                    impl.finish_with(PlaybackState::error, "timeout linking PipeWire stream to thinksmart.aec.sink");
+                    return false;
+                }
                 if (now - full_since >= space_timeout) {
                     impl.finish_with(PlaybackState::error, "timeout waiting for playback queue space");
                     return false;
@@ -455,7 +463,7 @@ bool Playback::push(std::span<const float> samples) {
         offset += copied;
         impl.space_available.notify_all();
         impl.maybe_start();
-        if (impl.stop.load(std::memory_order_relaxed))
+        if (impl.stop.load(std::memory_order_acquire))
             return false;
     }
     return true;
@@ -481,14 +489,14 @@ PlaybackResult Playback::finish() {
                          std::chrono::duration_cast<std::chrono::steady_clock::duration>(audio_time);
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     std::unique_lock lock(impl.state_mutex);
-    while (!impl.done && !impl.stop.load(std::memory_order_relaxed) &&
-           std::chrono::steady_clock::now() < deadline)
+    while (!impl.done && !impl.stop.load(std::memory_order_acquire) &&
+           !impl.link_timed_out() && std::chrono::steady_clock::now() < deadline)
         impl.state_changed_cv.wait_for(lock, std::chrono::milliseconds(20));
-    const bool completed = impl.done || impl.stop.load(std::memory_order_relaxed);
+    const bool completed = impl.done || impl.stop.load(std::memory_order_acquire);
     if (!completed) {
         result.message = impl.linked ? "timeout draining PipeWire stream"
                                      : "timeout linking PipeWire stream to thinksmart.aec.sink";
-    } else if (!impl.done && impl.stop.load(std::memory_order_relaxed)) {
+    } else if (!impl.done && impl.stop.load(std::memory_order_acquire)) {
         result.state = impl.stopped_state();
         result.message = result.state == PlaybackState::deadline_exceeded ? "deadline_exceeded" : "cancelled";
     } else {

@@ -77,33 +77,38 @@ set_target_properties(thinksmart-tts-smoke PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     BUILD_RPATH_USE_ORIGIN ON)
 
-option(TTS_DEMO "Build the GTK4/PipeWire TTS demo, service, client and tests" OFF)
-if(TTS_DEMO)
+option(TTS_DEMO "Build the GTK4 TTS demo" OFF)
+option(TTS_SERVICE "Build the service, client and tests" OFF)
+if(TTS_SERVICE OR TTS_DEMO)
     find_package(PkgConfig REQUIRED)
-    pkg_check_modules(TTS_DEMO_DEPS REQUIRED IMPORTED_TARGET gtk4 libpipewire-0.3 json-c glib-2.0)
+    pkg_check_modules(TTS_COMMON REQUIRED IMPORTED_TARGET json-c glib-2.0)
+    pkg_check_modules(TTS_PW REQUIRED IMPORTED_TARGET libpipewire-0.3)
 
     set(TTS_PROTOCOL_SOURCES protocol.cpp pcm_format.cpp text_split.cpp)
 
     add_executable(thinksmart-ttsd server.cpp engine.cpp playback.cpp ${TTS_PROTOCOL_SOURCES})
-    target_link_libraries(thinksmart-ttsd PRIVATE neutts PkgConfig::TTS_DEMO_DEPS)
+    target_link_libraries(thinksmart-ttsd PRIVATE neutts PkgConfig::TTS_COMMON PkgConfig::TTS_PW)
     set_target_properties(thinksmart-ttsd PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
         BUILD_RPATH_USE_ORIGIN ON)
 
     add_executable(thinksmart-ttsctl ttsctl.cpp client.cpp ${TTS_PROTOCOL_SOURCES})
-    target_link_libraries(thinksmart-ttsctl PRIVATE PkgConfig::TTS_DEMO_DEPS)
+    target_link_libraries(thinksmart-ttsctl PRIVATE PkgConfig::TTS_COMMON)
     set_target_properties(thinksmart-ttsctl PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
         BUILD_RPATH_USE_ORIGIN ON)
 
-    add_executable(thinksmart-tts-demo gui.cpp client.cpp ${TTS_PROTOCOL_SOURCES})
-    target_link_libraries(thinksmart-tts-demo PRIVATE PkgConfig::TTS_DEMO_DEPS)
-    set_target_properties(thinksmart-tts-demo PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-        BUILD_RPATH_USE_ORIGIN ON)
+    if(TTS_DEMO)
+        pkg_check_modules(TTS_GTK REQUIRED IMPORTED_TARGET gtk4)
+        add_executable(thinksmart-tts-demo gui.cpp client.cpp ${TTS_PROTOCOL_SOURCES})
+        target_link_libraries(thinksmart-tts-demo PRIVATE PkgConfig::TTS_COMMON PkgConfig::TTS_GTK)
+        set_target_properties(thinksmart-tts-demo PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+            BUILD_RPATH_USE_ORIGIN ON)
+    endif()
 
     add_executable(thinksmart-tts-test tests/test_utils.cpp client.cpp ${TTS_PROTOCOL_SOURCES})
-    target_link_libraries(thinksmart-tts-test PRIVATE PkgConfig::TTS_DEMO_DEPS)
+    target_link_libraries(thinksmart-tts-test PRIVATE PkgConfig::TTS_COMMON)
     set_target_properties(thinksmart-tts-test PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
         BUILD_RPATH_USE_ORIGIN ON)

@@ -19,7 +19,7 @@ int connect_unix(const std::string &path, int *error_number) {
             *error_number = ENAMETOOLONG;
         return -1;
     }
-    const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         if (error_number)
             *error_number = errno;
@@ -69,6 +69,8 @@ ClientEvent parse_event(const uint8_t *data, size_t size) {
         return out;
     }
     json_object *field = nullptr;
+    if (json_object_object_get_ex(root, "ok", &field) && json_object_is_type(field, json_type_boolean))
+        out.ok = json_object_get_boolean(field);
     if (json_object_object_get_ex(root, "event", &field) && json_object_is_type(field, json_type_string))
         out.event = json_object_get_string(field);
     if (json_object_object_get_ex(root, "request_id", &field) && json_object_is_type(field, json_type_string))
@@ -133,7 +135,8 @@ ClientResult execute_request(const std::string &socket_path, const Request &requ
             }
             if (pcm_callback)
                 pcm_callback(frame.data(), frame.size());
-            result.pcm.insert(result.pcm.end(), frame.begin(), frame.end());
+            else
+                result.pcm.insert(result.pcm.end(), frame.begin(), frame.end());
             continue;
         }
         ClientEvent event = parse_event(frame.data(), frame.size());
@@ -146,7 +149,8 @@ ClientResult execute_request(const std::string &socket_path, const Request &requ
                 result.final_raw_json = event.raw_json;
                 result.error_code = event.error_code;
                 result.message = event.message;
-                result.ok = is_success_event(event.event);
+                result.transport_ok = true;
+                result.ok = event.ok && is_success_event(event.event);
                 result.events.push_back(std::move(event));
                 close(fd);
                 return result;

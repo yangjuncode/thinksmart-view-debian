@@ -44,6 +44,7 @@ struct Job {
 };
 
 struct StatusMessage {
+    std::string request_id;
     std::string text;
 };
 
@@ -53,14 +54,10 @@ struct FinishMessage {
 
 gboolean status_idle(void *data) {
     auto *message = static_cast<StatusMessage *>(data);
-    if (ui.status)
+    if (ui.window && ui.status && ui.active_request_id == message->request_id && ui.cancel && !ui.cancel->load())
         gtk_label_set_text(ui.status, message->text.c_str());
     delete message;
     return G_SOURCE_REMOVE;
-}
-
-void post_status(const std::string &text) {
-    g_idle_add(status_idle, new StatusMessage{text});
 }
 
 gboolean finish_idle(void *data) {
@@ -70,6 +67,10 @@ gboolean finish_idle(void *data) {
     ui.busy = false;
     ui.cancel.reset();
     ui.active_request_id.clear();
+    if (!ui.window) {
+        delete message;
+        return G_SOURCE_REMOVE;
+    }
     if (ui.speak)
         gtk_widget_set_sensitive(GTK_WIDGET(ui.speak), true);
     if (ui.stop)
@@ -116,9 +117,12 @@ void worker_main(Job job, std::shared_ptr<std::atomic<bool>> cancel) {
         request.threads = job.threads;
         request.deadline_ms = tts::default_deadline_ms;
 
+        auto post_status = [&](const std::string &text) {
+            g_idle_add(status_idle, new StatusMessage{job.request_id, text});
+        };
         post_status("正在连接语音服务…");
         const auto result = tts::execute_request(tts::default_socket_path, request, cancel.get(),
-            [](const tts::ClientEvent &event) {
+            [&](const tts::ClientEvent &event) {
                 if (event.event == "accepted")
                     post_status("请求已接受…");
                 else if (event.event == "synthesis_started")
@@ -152,9 +156,6 @@ void add_row(GtkGrid *grid, int row, const char *label, GtkWidget *widget) {
 void request_cancellation() {
     if (ui.cancel)
         ui.cancel->store(true, std::memory_order_relaxed);
-    const std::string id = ui.active_request_id;
-    if (!id.empty())
-        std::thread([id] { (void)tts::cancel_request(tts::default_socket_path, id); }).detach();
 }
 
 void start_speech(GtkButton *, void *) {
@@ -299,7 +300,22 @@ void activate(GtkApplication *application, void *) {
 int main(int argc, char **argv) {
     GtkApplication *application = gtk_application_new("org.thinksmart.TTSDemo", G_APPLICATION_DEFAULT_FLAGS);
     g_signal_connect(application, "activate", G_CALLBACK(activate), nullptr);
+    g_signal_connect(application, "window-removed", G_CALLBACK(+[](GtkApplication *, GtkWindow *window, void *) {
+        if (ui.window != GTK_WIDGET(window))
+            return;
+        request_cancellation();
+        g_object_remove_weak_pointer(G_OBJECT(window), reinterpret_cast<gpointer *>(&ui.window));
+        ui.window = nullptr;
+        ui.status = nullptr;
+        ui.speak = nullptr;
+        ui.stop = nullptr;
+        ui.spinner = nullptr;
+        ui.close_pending = false;
+    }), nullptr);
     const int status = g_application_run(G_APPLICATION(application), argc, argv);
+    request_cancellation();
+    if (ui.worker.joinable())
+        ui.worker.join();
     g_object_unref(application);
     return status;
 }

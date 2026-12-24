@@ -67,6 +67,8 @@ void test_formats() {
 
 void test_split() {
     using namespace tts;
+    expect(split_tts_text("Hello... Next?!", "en").segments == std::vector<std::string>{"Hello...", "Next?!"},
+           "punctuation runs stay together");
     SplitResult decimal = split_tts_text("圆周率约等于3.14。下一句。", "zh");
     expect(decimal.ok, "decimal split ok");
     expect(decimal.segments.size() == 2, "decimal sentence count");
@@ -114,6 +116,12 @@ void test_request_validation() {
     using namespace tts;
     ParseResult valid = parse_request_json(
         R"({"version":1,"operation":"speak","request_id":"test-1","text":"你好","language":"zh","voice_id":"mei","volume":0.5})");
+    auto en = parse_request_json(R"({"version":1,"operation":"speak","text":"hi","language":"en"})");
+    auto amelia = parse_request_json(R"({"version":1,"operation":"speak","text":"hi","voice_id":"amelia"})");
+    expect(en.ok && en.request.voice_id == "amelia", "infer English voice");
+    expect(amelia.ok && amelia.request.language == "en", "infer English language");
+    expect(!parse_request_json(R"({"version":1,"operation":"speak","text":"hi","language":"zh","voice_id":"amelia"})").ok,
+           "reject explicit mismatch");
     expect(valid.ok, "valid speak request");
     ParseResult unknown = parse_request_json(
         R"({"version":1,"operation":"speak","text":"你好","unexpected":true})");
@@ -200,6 +208,14 @@ void fake_nonterminal_server(int listener, bool send_terminal) {
         offset += static_cast<size_t>(count);
     }
 
+    const std::string request(ignored.begin(), ignored.end());
+    if (request.find("cancel") != std::string::npos) {
+        write_json_frame_blocking(client, R"({"version":1,"event":"cancel_result","ok":false,"state":"not_found"})");
+        close(client);
+        return;
+    }
+    if (send_terminal)
+        write_all_blocking(client, "P\0\0\0\4test", 9);
     write_json_frame_blocking(client,
         R"({"version":1,"event":"accepted","request_id":"terminal-test","queue_depth":1})");
     if (send_terminal) {
@@ -218,7 +234,8 @@ void test_client_terminal_events() {
         return;
     const std::string socket_path = std::string(directory) + "/test.sock";
 
-    for (bool send_terminal : {false, true}) {
+    for (int scenario : {0, 1, 2}) {
+        const bool send_terminal = scenario != 0;
         const int listener = socket(AF_UNIX, SOCK_STREAM, 0);
         expect(listener >= 0, "client test listener");
         if (listener < 0)
@@ -232,12 +249,21 @@ void test_client_terminal_events() {
         std::thread server(fake_nonterminal_server, listener, send_terminal);
 
         Request request;
-        request.operation = "speak";
         request.request_id = "terminal-test";
         request.text = "hello";
-        const ClientResult result = execute_request(socket_path, request);
+        size_t consumed = 0;
+        request.operation = "text-to-pcm";
+        const auto result = scenario == 2 ? cancel_request(socket_path, "missing") :
+            execute_request(socket_path, request, nullptr, {}, [&](const uint8_t *, size_t n) { consumed += n; });
         server.join();
         unlink(socket_path.c_str());
+        expect(result.transport_ok == send_terminal, "transport status independent of application error");
+        if (scenario == 2) {
+            expect(!result.ok && result.final_event == "cancel_result", "cancel not found is not success");
+            continue;
+        }
+        if (send_terminal)
+            expect(consumed == 4 && result.pcm.empty(), "callback consumes PCM without a second copy");
 
         if (!send_terminal) {
             expect(!result.final_received, "nonterminal event is not final");

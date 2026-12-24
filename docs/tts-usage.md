@@ -30,7 +30,8 @@ The ThinkSmart View aarch64 build is:
 ./tts/build-arm64.sh /path/to/neutts build/tts-arm64
 ```
 
-The script uses the cross container's aarch64 `pkg-config` for GTK4, PipeWire, json-c, and glib. It reuses the host
+For a headless build use `-DTTS_SERVICE=ON -DTTS_DEMO=OFF` on the host or `TTS_DEMO=OFF` before the cross-build
+command. Only the demo needs GTK4. PipeWire is linked only into the daemon. The script reuses the host
 build only for host-generated ICU data and refuses a wrong or modified NeuTTS/ggml checkout.
 
 ## Fixed asset directory
@@ -96,8 +97,8 @@ Request fields:
 | `operation` | string | `status`, `voices`, `cancel`, `text-to-pcm`, or `speak` |
 | `request_id` | string | synthesis request id, or the target id for `cancel`; ASCII letters, digits, `-`, `_`, `.`, at most 64 bytes |
 | `text` | string | synthesis input; required for `text-to-pcm` and `speak` |
-| `language` | string | `zh` or `en`; defaults to `zh` |
-| `voice_id` | string | `mei` or `amelia`; defaults to `mei`; it must match `language` |
+| `language` | string | `zh` or `en`; inferred from `voice_id`, otherwise `zh` |
+| `voice_id` | string | `mei` for `zh`, `amelia` for `en`; inferred if omitted, explicit mismatches rejected |
 | `seed` | integer | NeuTTS seed, default `42` |
 | `format` | string | PCM output format for `text-to-pcm`, default `f32le` |
 | `volume` | number | linear playback gain `0.0..1.0` for `speak`, default `1.0` |

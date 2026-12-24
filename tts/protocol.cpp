@@ -356,9 +356,9 @@ ParseResult parse_request_json(const std::string &payload) {
             return failure("invalid_request", "synthesis requires text");
         }
         if (!request.language)
-            request.language = "zh";
+            request.language = request.voice_id == "amelia" ? "en" : "zh";
         if (!request.voice_id)
-            request.voice_id = "mei";
+            request.voice_id = request.language == "en" ? "amelia" : "mei";
         if (!request.seed)
             request.seed = 42;
         if (!request.deadline_ms)

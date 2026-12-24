@@ -128,6 +128,8 @@ std::vector<std::string> sentence_split(const std::string &text, const Utf8Text 
         if (!split_after(decoded, index))
             continue;
         size_t end = index + 1;
+        while (end < decoded.chars.size() && terminal_punctuation(decoded.chars[end]))
+            ++end;
         while (end < decoded.chars.size() && closing_punctuation(decoded.chars[end]))
             ++end;
         std::string segment = slice_bytes(text, decoded, begin, end);

@@ -59,7 +59,7 @@ bool parse_double(const std::string &text, double minimum, double maximum, doubl
     return true;
 }
 
-std::string read_stdin_text() {
+std::string read_stdin_text(std::string &error) {
     std::string out;
     std::vector<char> buffer(8192);
     for (;;) {
@@ -69,11 +69,14 @@ std::string read_stdin_text() {
         if (count < 0) {
             if (errno == EINTR)
                 continue;
+            error = strerror(errno);
             return {};
         }
         out.append(buffer.data(), static_cast<size_t>(count));
-        if (out.size() > max_request_bytes / 2)
+        if (out.size() > max_request_bytes / 2) {
+            error = "standard input text too long";
             return {};
+        }
     }
     while (!out.empty() && (out.back() == '\n' || out.back() == '\r'))
         out.pop_back();
@@ -82,20 +85,6 @@ std::string read_stdin_text() {
 
 std::string final_raw_json(const ClientResult &result) {
     return result.final_received ? result.final_raw_json : std::string();
-}
-
-bool json_bool_field(const std::string &payload, const char *name, bool fallback) {
-    json_object *root = json_tokener_parse(payload.c_str());
-    if (!root || !json_object_is_type(root, json_type_object)) {
-        if (root)
-            json_object_put(root);
-        return fallback;
-    }
-    json_object *field = nullptr;
-    const bool value = json_object_object_get_ex(root, name, &field) &&
-                       json_object_is_type(field, json_type_boolean) ? json_object_get_boolean(field) : fallback;
-    json_object_put(root);
-    return value;
 }
 
 bool write_all_fd(int fd, const uint8_t *data, size_t size) {
@@ -113,8 +102,12 @@ bool write_all_fd(int fd, const uint8_t *data, size_t size) {
 }
 
 bool write_output_atomic(const std::string &path, const std::vector<uint8_t> &data, std::string &error) {
-    if (path.empty() || path == "-")
-        return write_all_fd(STDOUT_FILENO, data.data(), data.size());
+    if (path.empty() || path == "-") {
+        if (write_all_fd(STDOUT_FILENO, data.data(), data.size()))
+            return true;
+        error = strerror(errno);
+        return false;
+    }
 
     const std::string slashless = path;
     const size_t slash = slashless.find_last_of('/');
@@ -135,10 +128,11 @@ bool write_output_atomic(const std::string &path, const std::vector<uint8_t> &da
     bool ok = fchmod(fd, 0600) == 0 && write_all_fd(fd, data.data(), data.size());
     if (ok && fsync(fd) != 0)
         ok = false;
-    if (close(fd) != 0)
-        ok = false;
-    if (!ok) {
-        error = strerror(errno);
+    int failure = ok ? 0 : errno;
+    if (close(fd) != 0 && !failure)
+        failure = errno;
+    if (failure) {
+        error = strerror(failure);
         unlink(temporary.data());
         return false;
     }
@@ -165,9 +159,14 @@ int print_result(const ClientResult &result, bool binary_operation) {
     FILE *output = binary_operation ? stderr : stdout;
     if (!raw.empty())
         std::fprintf(output, "%s\n", raw.c_str());
-    else
-        std::fprintf(stderr, "{\"event\":\"error\",\"error_code\":\"%s\",\"message\":\"%s\"}\n",
-                     result.error_code.c_str(), result.message.c_str());
+    else {
+        json_object *root = json_object_new_object();
+        json_object_object_add(root, "event", json_object_new_string("error"));
+        json_object_object_add(root, "error_code", json_object_new_string(result.error_code.c_str()));
+        json_object_object_add(root, "message", json_object_new_string(result.message.c_str()));
+        std::fprintf(stderr, "%s\n", json_object_to_json_string_ext(root, JSON_C_TO_STRING_PLAIN));
+        json_object_put(root);
+    }
     if (result.final_event == "cancelled")
         return 3;
     return result.ok ? 0 : 1;
@@ -183,13 +182,7 @@ int cancel_main(const std::string &id, const CommonOptions &common) {
         std::fprintf(stderr, "cancel requires a valid --request-id\n");
         return 2;
     }
-    const ClientResult result = cancel_request(common.socket, id);
-    if (result.final_event == "cancel_result" && !json_bool_field(final_raw_json(result), "cancelled", false)) {
-        if (!final_raw_json(result).empty())
-            std::fprintf(stdout, "%s\n", final_raw_json(result).c_str());
-        return 1;
-    }
-    return print_result(result, false);
+    return print_result(cancel_request(common.socket, id), false);
 }
 
 struct SynthesisOptions {
@@ -283,9 +276,10 @@ int synthesis_main(const std::string &operation, const CommonOptions &common,
                    const SynthesisOptions &options) {
     SynthesisOptions copy = options;
     if (!copy.text) {
-        copy.text = read_stdin_text();
+        std::string input_error;
+        copy.text = read_stdin_text(input_error);
         if (copy.text->empty()) {
-            std::fprintf(stderr, "missing --text or standard input text\n");
+            std::fprintf(stderr, "%s\n", input_error.empty() ? "missing --text or standard input text" : input_error.c_str());
             return 2;
         }
     }

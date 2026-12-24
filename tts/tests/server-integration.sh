@@ -69,4 +69,8 @@ grep -q 'already in use by a live service' "$TMPDIR_TEST/second-daemon.log"
 [[ -S $SOCKET ]]
 "$CTL" --socket "$SOCKET" status | grep -q '"event":"status"'
 
+kill -TERM "$DAEMON_PID"
+wait "$DAEMON_PID"
+DAEMON_PID=
+[[ ! -e $SOCKET ]]
 printf 'server_integration_tests=pass\n'

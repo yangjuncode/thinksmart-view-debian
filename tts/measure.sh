@@ -31,6 +31,7 @@ if [[ -s $result/samples ]]; then
 fi
 (( status == 0 )) || exit "$status"
 if [[ $runs != cancel ]]; then
+    if [[ $runs == trace ]]; then runs=10; fi
     bytes=$(stat -c %s "$result/audio.f32le")
     awk -v runs="$runs" -v bytes="$bytes" '/^index=/ {count++; split($3,a,"="); n+=a[2]} END {exit !(count==runs && bytes==4*n && n>0)}' "$result/timing"
     sha256sum "$result/audio.f32le"

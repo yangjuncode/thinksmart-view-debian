@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -35,6 +36,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -130,7 +132,7 @@ struct Session {
         : fd(input_fd), request(std::move(input_request)) {
         if (!request.request_id)
             request.request_id = generate_request_id();
-        deadline = Clock::now() + std::chrono::milliseconds(request.deadline_ms.value_or(default_deadline_ms));
+        deadline = created + std::chrono::milliseconds(request.deadline_ms.value_or(default_deadline_ms));
     }
 
     ~Session() {
@@ -139,25 +141,26 @@ struct Session {
     }
 
     void request_stop(StopReason reason) {
-        cancel_requested.store(true, std::memory_order_relaxed);
-        if (reason == StopReason::deadline)
-            deadline_stop.store(true, std::memory_order_relaxed);
-        int expected = static_cast<int>(StopReason::none);
-        stop_reason.compare_exchange_strong(expected, static_cast<int>(reason), std::memory_order_relaxed);
+        StopReason expected = StopReason::none;
+        if (stop_reason.compare_exchange_strong(expected, reason)) {
+            deadline_stop.store(reason == StopReason::deadline, std::memory_order_relaxed);
+            cancel_requested.store(true, std::memory_order_release);
+        }
     }
 
     StopReason stop_reason_value() const {
-        return static_cast<StopReason>(stop_reason.load(std::memory_order_relaxed));
+        return stop_reason.load();
     }
 
     int fd;
     Request request;
+    const Clock::time_point created = Clock::now();
     Clock::time_point deadline;
     std::atomic<bool> cancel_requested{false};
     std::atomic<bool> disconnected{false};
     std::atomic<bool> response_done{false};
     std::atomic<bool> deadline_stop{false};
-    std::atomic<int> stop_reason{static_cast<int>(StopReason::none)};
+    std::atomic<StopReason> stop_reason{StopReason::none};
     std::mutex write_mutex;
     SessionState state = SessionState::queued;
 };
@@ -167,7 +170,7 @@ bool deadline_passed(const Session &session) {
 }
 
 bool session_stopped(Session &session) {
-    if (session.cancel_requested.load(std::memory_order_relaxed) ||
+    if (session.cancel_requested.load(std::memory_order_acquire) ||
         session.disconnected.load(std::memory_order_relaxed))
         return true;
     if (deadline_passed(session)) {
@@ -177,29 +180,23 @@ bool session_stopped(Session &session) {
     return false;
 }
 
-IoStop session_io_stop(const std::shared_ptr<Session> &session) {
-    return [session] { return session_stopped(*session); };
-}
-
 bool write_session_frame_direct(const std::shared_ptr<Session> &session, char type, const void *data, size_t size) {
-    int error_number = 0;
-    return write_frame(session->fd, type, data, size, session_io_stop(session), &error_number) == IoResult::ok;
-}
-
-bool write_session_frame(const std::shared_ptr<Session> &session, char type, const void *data, size_t size) {
-    std::lock_guard lock(session->write_mutex);
-    return write_session_frame_direct(session, type, data, size);
-}
-
-bool write_session_final_frame(const std::shared_ptr<Session> &session, char type, const void *data, size_t size) {
-    std::lock_guard lock(session->write_mutex);
     const auto started = Clock::now();
     const IoStop bounded = [&] {
         return session->disconnected.load(std::memory_order_relaxed) ||
                Clock::now() - started > std::chrono::seconds(2);
     };
     int error_number = 0;
-    return write_frame(session->fd, type, data, size, bounded, &error_number) == IoResult::ok;
+    if (write_frame(session->fd, type, data, size, bounded, &error_number) == IoResult::ok)
+        return true;
+    session->disconnected.store(true);
+    shutdown(session->fd, SHUT_RDWR);
+    return false;
+}
+
+bool write_session_frame(const std::shared_ptr<Session> &session, char type, const void *data, size_t size) {
+    std::lock_guard lock(session->write_mutex);
+    return write_session_frame_direct(session, type, data, size);
 }
 
 void add_string(json_object *object, const char *name, const std::string &value) {
@@ -229,12 +226,10 @@ std::string event_json(const std::shared_ptr<Session> &session, const std::strin
 }
 
 bool send_event(const std::shared_ptr<Session> &session, const std::string &event,
-                const std::function<void(json_object *)> &fill = {}, bool final_event = false) {
+                const std::function<void(json_object *)> &fill = {}) {
     const std::string payload = event_json(session, event, fill);
     if (payload.size() > max_json_frame_bytes)
         return false;
-    if (final_event)
-        return write_session_final_frame(session, 'J', payload.data(), payload.size());
     return write_session_frame(session, 'J', payload.data(), payload.size());
 }
 
@@ -247,7 +242,7 @@ bool send_error(const std::shared_ptr<Session> &session, const std::string &code
         add_int64(root, "segments_completed", static_cast<int64_t>(completed_segments));
         add_int64(root, "segments_total", static_cast<int64_t>(total_segments));
         json_object_object_add(root, "partial_output", json_object_new_boolean(partial_output));
-    }, true);
+    });
 }
 
 bool send_cancelled(const std::shared_ptr<Session> &session, size_t completed_segments = 0,
@@ -258,12 +253,13 @@ bool send_cancelled(const std::shared_ptr<Session> &session, size_t completed_se
         add_int64(root, "segments_completed", static_cast<int64_t>(completed_segments));
         add_int64(root, "segments_total", static_cast<int64_t>(total_segments));
         json_object_object_add(root, "partial_output", json_object_new_boolean(partial_output));
-    }, true);
+    });
 }
 
 struct ServerState {
     std::mutex mutex;
     std::condition_variable queue_changed;
+    std::atomic<bool> stopping{false};
     std::deque<std::shared_ptr<Session>> queued;
     std::unordered_map<std::string, std::shared_ptr<Session>> sessions;
     bool running = false;
@@ -276,7 +272,7 @@ EnqueueResult enqueue_session(ServerState &server, const std::shared_ptr<Session
     const std::string id = *session->request.request_id;
     if (server.sessions.contains(id))
         return EnqueueResult::duplicate;
-    if (server.sessions.size() >= max_synthesis_requests)
+    if (server.stopping || server.sessions.size() >= max_synthesis_requests)
         return EnqueueResult::busy;
     session->state = SessionState::queued;
     server.queued.push_back(session);
@@ -426,7 +422,14 @@ void process_synthesis(ServerState &server, const std::shared_ptr<Session> &sess
                        const AssetStatus &assets, const std::string &asset_dir,
                        std::unique_ptr<Engine> &engine) {
     (void)server;
-    SynthesisMetrics metrics;
+    SynthesisMetrics metrics{.started = session->created};
+    if (session_stopped(*session)) {
+        if (session->stop_reason_value() == StopReason::deadline)
+            send_error(session, "deadline_exceeded", "request deadline expired");
+        else if (!session->disconnected)
+            send_cancelled(session);
+        return;
+    }
     const Request &request = session->request;
     const bool pcm = request.operation == "text-to-pcm";
     PcmFormat format = PcmFormat::f32le;
@@ -581,7 +584,7 @@ void process_synthesis(ServerState &server, const std::shared_ptr<Session> &sess
                    metrics.segments_total, metrics.samples != 0);
         return;
     }
-    if (session->cancel_requested.load(std::memory_order_relaxed) || metrics.segments_completed != metrics.segments_total) {
+    if (stop_reason != StopReason::none || metrics.segments_completed != metrics.segments_total) {
         send_cancelled(session, metrics.segments_completed, metrics.segments_total, metrics.samples != 0);
         return;
     }
@@ -592,7 +595,7 @@ void process_synthesis(ServerState &server, const std::shared_ptr<Session> &sess
             add_pcm_format_fields(root, PcmFormat::f32le, request.volume.value_or(1.0), true);
             add_metrics_fields(root, metrics);
             json_object_object_add(root, "cut_short", json_object_new_boolean(false));
-        }, true);
+        });
         return;
     }
 
@@ -601,7 +604,7 @@ void process_synthesis(ServerState &server, const std::shared_ptr<Session> &sess
         add_pcm_format_fields(root, format, 1.0, false);
         add_metrics_fields(root, metrics);
         json_object_object_add(root, "cut_short", json_object_new_boolean(false));
-    }, true);
+    });
 }
 
 void worker_main(ServerState &server, const AssetStatus &assets, const std::string &asset_dir, int idle_sec) {
@@ -612,6 +615,8 @@ void worker_main(ServerState &server, const AssetStatus &assets, const std::stri
         {
             std::unique_lock lock(server.mutex);
             while (server.queued.empty()) {
+                if (server.stopping)
+                    return;
                 if (engine && idle_sec > 0 && Clock::now() - last_activity >= std::chrono::seconds(idle_sec))
                     engine.reset();
                 server.queue_changed.wait_for(lock, std::chrono::seconds(1));
@@ -765,11 +770,11 @@ void send_voices(int fd, const Request &request) {
     json_object_put(root);
 }
 
-bool read_request_payload(int fd, std::string &payload) {
+bool read_request_payload(int fd, std::string &payload, const ServerState &server) {
     uint8_t header[4];
     const auto started = Clock::now();
     const IoStop timeout = [&] {
-        return Clock::now() - started > std::chrono::seconds(10);
+        return server.stopping || Clock::now() - started > std::chrono::seconds(10);
     };
     int error_number = 0;
     if (read_exact_poll(fd, header, sizeof(header), timeout, &error_number) != IoResult::ok)
@@ -835,7 +840,7 @@ void handle_connection(int fd, ServerState &server, const AssetStatus &assets, i
     set_nonblocking(fd);
 
     std::string payload;
-    if (!read_request_payload(fd, payload)) {
+    if (!read_request_payload(fd, payload, server)) {
         send_control_error(fd, std::nullopt, "invalid_request", "missing, oversized or incomplete request frame");
         close(fd);
         finish();
@@ -968,6 +973,15 @@ int main(int argc, char **argv) {
     }
 
     signal(SIGPIPE, SIG_IGN);
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGTERM);
+    sigaddset(&signals, SIGINT);
+    if (pthread_sigmask(SIG_BLOCK, &signals, nullptr) != 0)
+        return 1;
+    const int signal_fd = signalfd(-1, &signals, SFD_CLOEXEC);
+    if (signal_fd < 0)
+        return 1;
     const AssetStatus assets = validate_assets(assets_dir);
     if (!assets.available)
         std::fprintf(stderr, "thinksmart-ttsd: model_unavailable: %s\n", assets.error.c_str());
@@ -979,31 +993,67 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    if (!set_nonblocking(listener)) {
+        close(listener);
+        unlink(socket_path.c_str());
+        return 1;
+    }
     ServerState server;
     std::atomic<int> active_connections{0};
     const auto started = Clock::now();
+    std::vector<std::future<void>> connections;
+    connections.reserve(max_io_connections);
     std::thread worker(worker_main, std::ref(server), std::cref(assets), std::cref(assets_dir), idle_sec);
-    worker.detach();
-
-    for (;;) {
-        const int fd = accept(listener, nullptr, nullptr);
-        if (fd < 0) {
+    int status = 0;
+    pollfd events[] = {{listener, POLLIN, 0}, {signal_fd, POLLIN, 0}};
+    while (true) {
+        if (poll(events, 2, -1) < 0) {
             if (errno == EINTR)
                 continue;
-            std::fprintf(stderr, "thinksmart-ttsd: accept: %s\n", strerror(errno));
-            close(listener);
-            return 1;
+            status = 1;
+            break;
         }
-        if (!try_acquire_connection_slot(active_connections)) {
+        if (events[1].revents & POLLIN)
+            break;
+        if (!(events[0].revents & POLLIN)) {
+            status = 1;
+            break;
+        }
+        const int fd = accept(listener, nullptr, nullptr);
+        if (fd < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == ECONNABORTED)
+                continue;
+            std::fprintf(stderr, "thinksmart-ttsd: accept: %s\n", strerror(errno));
+            status = 1;
+            break;
+        }
+        std::erase_if(connections, [](auto &task) {
+            return task.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        });
+        if (connections.size() >= max_io_connections || !try_acquire_connection_slot(active_connections)) {
             close(fd);
             continue;
         }
         try {
-            std::thread(handle_connection, fd, std::ref(server), std::cref(assets), idle_sec,
-                        started, std::ref(active_connections)).detach();
+            connections.push_back(std::async(std::launch::async, handle_connection, fd,
+                std::ref(server), std::cref(assets), idle_sec, started, std::ref(active_connections)));
         } catch (...) {
             active_connections.fetch_sub(1, std::memory_order_relaxed);
             close(fd);
         }
     }
+    unlink(socket_path.c_str());
+    close(listener);
+    close(signal_fd);
+    {
+        std::lock_guard lock(server.mutex);
+        server.stopping = true;
+        for (auto &[id, session] : server.sessions)
+            session->request_stop(StopReason::client_cancel);
+    }
+    server.queue_changed.notify_all();
+    worker.join();
+    for (auto &connection : connections)
+        connection.wait();
+    return status;
 }
