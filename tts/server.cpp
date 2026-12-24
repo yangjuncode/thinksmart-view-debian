@@ -345,12 +345,16 @@ QueueSnapshot queue_snapshot(ServerState &server) {
     return {server.running, server.queued.size(), server.sessions.size()};
 }
 
-int control_write_json(int fd, json_object *root) {
+int control_write_json(int fd, json_object *root, const ServerState &server) {
     const char *serialized = json_object_to_json_string_ext(root, JSON_C_TO_STRING_PLAIN);
     if (!serialized)
         return -1;
     const std::string payload(serialized);
-    const auto stop = [] { return false; };
+    const auto started = Clock::now();
+    const IoStop stop = [&] {
+        return server.stopping.load(std::memory_order_relaxed) ||
+               Clock::now() - started > std::chrono::seconds(2);
+    };
     int error_number = 0;
     return write_frame(fd, 'J', payload.data(), payload.size(), stop, &error_number) == IoResult::ok ? 0 : -1;
 }
@@ -364,13 +368,13 @@ json_object *control_base(const char *event, const std::optional<std::string> &r
     return root;
 }
 
-void send_control_error(int fd, const std::optional<std::string> &request_id,
+void send_control_error(int fd, const ServerState &server, const std::optional<std::string> &request_id,
                         const std::string &code, const std::string &message) {
     json_object *root = control_base("error", request_id);
     json_object_object_add(root, "ok", json_object_new_boolean(false));
     add_string(root, "error_code", code);
     add_string(root, "message", message);
-    control_write_json(fd, root);
+    control_write_json(fd, root, server);
     json_object_put(root);
 }
 
@@ -751,11 +755,11 @@ void send_status(int fd, const Request &request, ServerState &server, const Asse
     for (const char *format : {"f32le", "s16le", "wav-f32le", "wav-s16le"})
         json_object_array_add(formats, json_object_new_string(format));
     json_object_object_add(root, "formats", formats);
-    control_write_json(fd, root);
+    control_write_json(fd, root, server);
     json_object_put(root);
 }
 
-void send_voices(int fd, const Request &request) {
+void send_voices(int fd, const Request &request, const ServerState &server) {
     json_object *root = control_base("voices", request.request_id);
     json_object_object_add(root, "ok", json_object_new_boolean(true));
     json_object *voices = json_object_new_array();
@@ -766,7 +770,7 @@ void send_voices(int fd, const Request &request) {
         json_object_array_add(voices, voice);
     }
     json_object_object_add(root, "voices", voices);
-    control_write_json(fd, root);
+    control_write_json(fd, root, server);
     json_object_put(root);
 }
 
@@ -841,14 +845,14 @@ void handle_connection(int fd, ServerState &server, const AssetStatus &assets, i
 
     std::string payload;
     if (!read_request_payload(fd, payload, server)) {
-        send_control_error(fd, std::nullopt, "invalid_request", "missing, oversized or incomplete request frame");
+        send_control_error(fd, server, std::nullopt, "invalid_request", "missing, oversized or incomplete request frame");
         close(fd);
         finish();
         return;
     }
     ParseResult parsed = parse_request_json(payload);
     if (!parsed.ok) {
-        send_control_error(fd, std::nullopt, parsed.error_code, parsed.message);
+        send_control_error(fd, server, std::nullopt, parsed.error_code, parsed.message);
         close(fd);
         finish();
         return;
@@ -862,7 +866,7 @@ void handle_connection(int fd, ServerState &server, const AssetStatus &assets, i
         return;
     }
     if (request.operation == "voices") {
-        send_voices(fd, request);
+        send_voices(fd, request, server);
         close(fd);
         finish();
         return;
@@ -877,7 +881,7 @@ void handle_connection(int fd, ServerState &server, const AssetStatus &assets, i
         json_object_object_add(root, "cancelled", json_object_new_boolean(outcome != CancelOutcome::not_found));
         add_string(root, "state", outcome == CancelOutcome::not_found ? "not_found" :
                                   outcome == CancelOutcome::queued ? "queued" : "running");
-        control_write_json(fd, root);
+        control_write_json(fd, root, server);
         json_object_put(root);
         close(fd);
 

@@ -19,7 +19,7 @@ int connect_unix(const std::string &path, int *error_number) {
             *error_number = ENAMETOOLONG;
         return -1;
     }
-    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         if (error_number)
             *error_number = errno;
