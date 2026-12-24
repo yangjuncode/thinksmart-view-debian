@@ -60,10 +60,14 @@ CAMERA=${CAMERA:-0}
 DESKTOP=${DESKTOP:-1}
 DESKTOP_SHELL=${DESKTOP_SHELL:-mobile}
 DESKTOP_KEYBOARD=$(keyboard_backend_resolve "$DESKTOP" ${DESKTOP_KEYBOARD+"$DESKTOP_KEYBOARD"}) || exit 1
+# the voice enhancement graph and the TTS service are the default personality of the image; setting
+# VOICE_AEC=0 explicitly without a VOICE_TTS setting keeps the previous no-voice configuration
+VOICE_AEC=${VOICE_AEC-1}
+VOICE_TTS=${VOICE_TTS-$VOICE_AEC}
+TTS_MODEL_VERSION=${TTS_MODEL_VERSION-v1-e9fd1dc39106c7811554dcb76d056954226a259bae275a171e4d185c6345b5ba}
 VOICE_WAKE=${VOICE_WAKE-0}
-bash "$REPO/image/wake-image.sh" options "$VOICE_WAKE" "${VOICE_AEC-0}" "${WAKE_MODEL_VERSION-}" || exit 1
-VOICE_TTS=${VOICE_TTS-0}
-bash "$REPO/image/tts-image.sh" options "$VOICE_TTS" "${VOICE_AEC-0}" "${TTS_MODEL_VERSION-}" || exit 1
+bash "$REPO/image/wake-image.sh" options "$VOICE_WAKE" "$VOICE_AEC" "${WAKE_MODEL_VERSION-}" || exit 1
+bash "$REPO/image/tts-image.sh" options "$VOICE_TTS" "$VOICE_AEC" "$TTS_MODEL_VERSION" || exit 1
 ALLOW_UNMANAGED=${ALLOW_UNMANAGED:-0}
 DEBIAN_MIRROR=${DEBIAN_MIRROR:-http://deb.debian.org/debian}
 cd "$REPO"
@@ -265,7 +269,7 @@ case "$VENUS_PLAYBACK" in
        { echo "VENUS_PLAYBACK needs mobile desktop, Venus core, decoder and V4L2 plugin" >&2; exit 1; } ;;
     *) echo "VENUS_PLAYBACK must be 0 or 1" >&2; exit 1 ;;
 esac
-case "${VOICE_AEC-0}" in
+case "$VOICE_AEC" in
     0) VOICE_AEC=0 ;;
     1) VOICE_AEC=1 ;;
     *) echo "VOICE_AEC must be 0 or 1" >&2; exit 1 ;;

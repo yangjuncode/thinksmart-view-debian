@@ -234,8 +234,10 @@ zero `underruns`. Do not run audible playback tests without warning the person a
 ## Image packaging (VOICE_TTS)
 
 The service is an optional image feature, isolated in `image/tts-rootfs/` and `image/tts-image.sh` like the wake-word
-package; it is not part of `voice-rootfs/`. `VOICE_TTS` defaults to `0` and a `VOICE_TTS=1` build requires
-`VOICE_AEC=1` because direct speaking plays through the PipeWire AEC graph; `image/build.sh` preflight and
+package; it is not part of `voice-rootfs/`. `VOICE_AEC` and `VOICE_TTS` both default to `1` (setting
+`VOICE_AEC=0` without a `VOICE_TTS` line keeps the previous plain-ALSA image without voice services), and a
+`VOICE_TTS=1` build requires `VOICE_AEC=1` because direct speaking plays through the PipeWire AEC graph;
+`image/build.sh` preflight and
 `image/verify.sh` both reject the combination `VOICE_TTS=1` with `VOICE_AEC=0`. With `VOICE_TTS=0` the image carries
 no TTS binary, library, asset, service unit, state directory, or documentation, and `verify.sh` checks their absence.
 
@@ -260,7 +262,8 @@ assets, and the licence/attribution texts — never the test programs, the GTK d
 (no `neutts-voice-encoder-q8_0.gguf`, no Apple `.mlmodelc`, no `japanese/` dictionary). It then writes a
 deterministic `manifest.json` recording per-file digest, purpose, licence, the upstream runtime and ggml revisions,
 the fixed model distribution revision, and the enabled languages. The package version is `v1-<sha256 of
-manifest.json>` and is printed at the end; set it in `image/config.env` as `TTS_MODEL_VERSION` with `VOICE_TTS=1`.
+manifest.json>` and is printed at the end; it is also the default `TTS_MODEL_VERSION` in the build, so a config
+without either voice line already builds the verified package.
 `image/tts-image.sh preflight` re-validates everything before an image build: aarch64 ELF format, an `$ORIGIN`
 runpath on the daemon, the direct runtime dependency closure (only libneutts, PipeWire, json-c, glib, libstdc++,
 libm, libgcc_s, libc), and the exact SHA-256 whitelist that `tts/server.cpp` enforces at runtime.
