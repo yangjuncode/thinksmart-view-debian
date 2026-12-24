@@ -15,6 +15,8 @@ static const char *test_amixer_path(void);
 #define TEST_AMIXER_RAW_PATH "fake-amixer-raw"
 #define TEST_AMIXER_FAIL_PATH "fake-amixer-fail"
 #define TEST_AMIXER_FAIL_CSET_PATH "fake-amixer-fail-cset"
+#define TEST_AMIXER_CSET_ECHO_PATH "fake-amixer-cset-echo"
+#define TEST_AMIXER_LOG_PATH "fake-amixer-log"
 #define TEST_ENVIRONMENT_MARKER "relative-paths-v1"
 
 static int failures;
@@ -134,6 +136,23 @@ static void remove_tree(const char *path)
     rmdir(path);
 }
 
+static bool read_text_file(const char *path, char *buffer, size_t size)
+{
+    int fd;
+    ssize_t length;
+    if (!size)
+        return false;
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return false;
+    length = read(fd, buffer, size - 1);
+    close(fd);
+    if (length < 0)
+        return false;
+    buffer[length] = '\0';
+    return true;
+}
+
 static int read_raw_file(void)
 {
     char buffer[32] = "";
@@ -171,7 +190,35 @@ static void reset_fake_volume(int raw, bool keep_saved)
     unlink(VOLUME_LOCK_PATH);
     unlink(TEST_AMIXER_FAIL_PATH);
     unlink(TEST_AMIXER_FAIL_CSET_PATH);
+    unlink(TEST_AMIXER_CSET_ECHO_PATH);
+    unlink(TEST_AMIXER_LOG_PATH);
     write_text(TEST_AMIXER_RAW_PATH, text);
+}
+
+static void expect_raw_pair(const char *expected, const char *name)
+{
+    char buffer[64];
+    bool ok = read_text_file(TEST_AMIXER_RAW_PATH, buffer, sizeof(buffer));
+    if (ok)
+        trim(buffer);
+    check(ok && !strcmp(buffer, expected), name);
+}
+
+static int count_log_command(const char *command)
+{
+    char buffer[512];
+    char copy[512];
+    int count = 0;
+    char *saveptr = NULL;
+    char *line;
+    if (!read_text_file(TEST_AMIXER_LOG_PATH, buffer, sizeof(buffer)))
+        return 0;
+    snprintf(copy, sizeof(copy), "%s", buffer);
+    for (line = strtok_r(copy, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+        if (!strcmp(line, command))
+            count++;
+    }
+    return count;
 }
 
 static void test_state(struct state *state, const char *up, const char *down, const char *both)
@@ -238,6 +285,8 @@ int main(void)
     check(config_value_valid("volume_down_action", "volume-down"), "down accepts volume-down");
     check(!config_value_valid("volume_up_action", "volume-down"), "up rejects volume-down");
     check(!config_value_valid("volume_down_action", "volume-up"), "down rejects volume-up");
+    check(!config_value_valid("volume_both_action", "volume-up"), "both rejects volume-up");
+    check(!config_value_valid("volume_both_action", "volume-down"), "both rejects volume-down");
 
     reset_fake_volume(61, false);
     {
@@ -262,6 +311,29 @@ int main(void)
     tap_key(&state, KEY_VOLUMEDOWN);
     expect_state(0, "volume down returns to zero");
 
+    {
+        static const int low_raws[] = { 1, 11, 22 };
+        for (size_t i = 0; i < sizeof(low_raws) / sizeof(low_raws[0]); i++) {
+            reset_fake_volume(low_raws[i], false);
+            test_state(&state, "volume-up", "volume-down", "none");
+            tap_key(&state, KEY_VOLUMEDOWN);
+            expect_state(0, "low nonzero raw is written back to zero at the lower clamp");
+            expect_raw_pair("0,0", "lower clamp write restores symmetric zero");
+        }
+    }
+
+    reset_fake_volume(61, false);
+    test_state(&state, "volume-up", "volume-down", "none");
+    write_text(TEST_AMIXER_RAW_PATH, "60,61\n");
+    {
+        int percent = -1;
+        check(volume_get_percent(&percent) == 0 && percent == 40,
+              "asymmetric channels read as their rounded mean");
+    }
+    tap_key(&state, KEY_VOLUMEDOWN);
+    expect_state(35, "volume down from asymmetric channels uses their rounded mean");
+    expect_raw_pair("59,59", "volume write restores symmetric channels");
+
     reset_fake_volume(85, false);
     tap_key(&state, KEY_VOLUMEUP);
     expect_state(100, "volume up clamps at hundred");
@@ -270,6 +342,25 @@ int main(void)
     tap_key(&state, KEY_VOLUMEUP);
     tap_key(&state, KEY_VOLUMEUP);
     expect_state(100, "volume up returns to and clamps at hundred");
+
+    reset_fake_volume(61, false);
+    test_state(&state, "volume-up", "volume-down", "none");
+    tap_key(&state, KEY_VOLUMEUP);
+    expect_state(45, "verified volume up saves the new percent");
+    expect_raw_pair("63,63", "verified volume up writes symmetric channels");
+    check(count_log_command("cget") == 1, "verified write does not read back with a second cget");
+    check(count_log_command("cset") == 1, "verified write sends one cset");
+
+    reset_fake_volume(61, false);
+    test_state(&state, "volume-up", "volume-down", "none");
+    write_text(TEST_AMIXER_CSET_ECHO_PATH, "62,62\n");
+    tap_key(&state, KEY_VOLUMEUP);
+    check(read_saved_file() == -1, "mismatched cset echo is not saved as verified");
+    reset_fake_volume(61, false);
+    test_state(&state, "volume-up", "volume-down", "none");
+    write_text(TEST_AMIXER_CSET_ECHO_PATH, "63,62\n");
+    tap_key(&state, KEY_VOLUMEUP);
+    check(read_saved_file() == -1, "asymmetric cset echo is not saved as verified");
 
     reset_fake_volume(61, false);
     test_state(&state, "volume-up", "volume-down", "none");
@@ -323,6 +414,19 @@ int main(void)
         }
         unlink(AUDIO_DEFAULTS_PATH);
     }
+
+    write_text(AUDIO_DEFAULTS_PATH, "VOLUME_CONTROL=softvol\nVOLUME_CONTROL=amplifier\n");
+    reset_fake_volume(61, false);
+    test_state(&state, "volume-up", "volume-down", "none");
+    tap_key(&state, KEY_VOLUMEUP);
+    expect_state(45, "a later amplifier VOLUME_CONTROL re-enables hardware volume");
+
+    write_text(AUDIO_DEFAULTS_PATH, "VOLUME_CONTROL=amplifier\nVOLUME_CONTROL=softvol\n");
+    reset_fake_volume(61, false);
+    tap_key(&state, KEY_VOLUMEUP);
+    check(read_raw_file() == 61, "a later softvol VOLUME_CONTROL disables hardware volume");
+    check(read_saved_file() == -1, "a later softvol VOLUME_CONTROL does not write amplifier state");
+    unlink(AUDIO_DEFAULTS_PATH);
 
     if (!failures)
         puts("volume_key_tests=pass\n");

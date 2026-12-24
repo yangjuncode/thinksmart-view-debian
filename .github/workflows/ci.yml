@@ -56,7 +56,7 @@ jobs:
           apt-get update -q
           DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
             ca-certificates git gcc libc6-dev gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu pkg-config gettext file python3 qemu-user-static \
-            libwayland-bin libwayland-dev libwayland-dev:arm64 libgtk-4-dev:arm64 libgtk4-layer-shell-dev:arm64 libcairo2-dev
+            libwayland-bin libwayland-dev libwayland-dev:arm64 libgtk-4-dev libgtk-4-dev:arm64 libgtk4-layer-shell-dev:arm64 libcairo2-dev
       - uses: actions/checkout@v7
       - name: Build
         run: |
@@ -67,6 +67,8 @@ jobs:
           bash desktop/tests/idle-deadline.sh
           python3 desktop/tests/test-observe-shell.py
           python3 desktop/tests/test-panel-watch.py
+          bash desktop/tests/volume-key-test.sh
+          bash desktop/tests/settings-volume-test.sh
           DESKTOP_KEYBOARD=stock PARTS_DIR=$PWD/out ./desktop/build.sh
       - name: Check
         run: |

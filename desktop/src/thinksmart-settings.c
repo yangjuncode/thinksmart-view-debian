@@ -71,6 +71,10 @@ typedef struct {
     guint volume_source;
     guint volume_refresh_source;
     int pending_volume;
+    bool volume_write_pending;
+    GSubprocess *volume_write_process;
+    GSubprocess *volume_read_process;
+    GCancellable *volume_read_cancel;
     gint64 volume_ignore_external_until_us;
 } SettingsApp;
 
@@ -118,6 +122,7 @@ typedef struct {
 
 static void wifi_start_scan(SettingsApp *app);
 static void wifi_scan_list(SettingsApp *app);
+static void settings_free(void *data);
 
 static bool read_screen_value(const char *key, char *buffer, size_t size)
 {
@@ -184,7 +189,6 @@ static const int timeout_values[] = { 120000, 300000, 600000, 1200000, 1800000, 
 #define BASE_ACTION_COUNT 6
 static const char *const action_values[] = {
     "none", "home", "settings", "screen-toggle", "brightness-up", "brightness-down",
-    "volume-up", "volume-down",
 };
 
 static int index_for_int(const int *values, size_t count, int value)
@@ -239,22 +243,101 @@ static void brightness_changed(GtkRange *range, void *data)
         app->brightness_source = g_timeout_add(450, brightness_write_timeout, app);
 }
 
+static void volume_write_maybe_start(SettingsApp *app);
+
+static bool parse_volume_percent_text(const char *text, int *percent)
+{
+    char *end = NULL;
+    gint64 value;
+    if (!text || !g_ascii_isdigit(text[0]))
+        return false;
+    value = g_ascii_strtoll(text, &end, 10);
+    if (end == text)
+        return false;
+    while (g_ascii_isspace(*end))
+        end++;
+    if (*end != '\0' || value < 0 || value > 100)
+        return false;
+    *percent = (int)value;
+    return true;
+}
+
+static bool volume_write_busy(SettingsApp *app)
+{
+    return app->volume_source != 0 || app->volume_write_pending || app->volume_write_process != NULL ||
+           g_get_monotonic_time() < app->volume_ignore_external_until_us;
+}
+
+static void volume_write_ready(GObject *source, GAsyncResult *result, void *data)
+{
+    SettingsApp *app = data;
+    GError *error = NULL;
+    bool ok = g_subprocess_wait_check_finish(G_SUBPROCESS(source), result, &error);
+
+    if (app->volume_write_process == G_SUBPROCESS(source))
+        g_clear_object(&app->volume_write_process);
+    if (ok)
+        app->volume_ignore_external_until_us = g_get_monotonic_time() + 1200000;
+    g_clear_error(&error);
+    if (app->volume_write_pending && !app->volume_source)
+        volume_write_maybe_start(app);
+    if (app->gapp)
+        g_application_release(app->gapp);
+    settings_free(app);
+}
+
+static void volume_write_maybe_start(SettingsApp *app)
+{
+    int value;
+    g_autofree char *text = NULL;
+    const char *argv[5];
+    GError *error = NULL;
+    GSubprocess *process;
+
+    if (!app->volume_write_pending || app->volume_source || app->volume_write_process)
+        return;
+    value = CLAMP(app->pending_volume, 0, 100);
+    app->volume_write_pending = false;
+    text = g_strdup_printf("%d", value);
+    argv[0] = SCREENCTL;
+    argv[1] = "--set";
+    argv[2] = "volume_percent";
+    argv[3] = text;
+    argv[4] = NULL;
+    process = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, &error);
+    if (!process) {
+        g_warning("could not write volume: %s", error ? error->message : "could not start thinksmart-screen");
+        g_clear_error(&error);
+        app->volume_write_pending = true;
+        return;
+    }
+    app->volume_write_process = process;
+    app->refs++;
+    if (app->gapp)
+        g_application_hold(app->gapp);
+    g_subprocess_wait_check_async(process, NULL, volume_write_ready, app);
+}
+
 static gboolean volume_write_timeout(void *data)
 {
     SettingsApp *app = data;
     app->volume_source = 0;
-    screen_set_int("volume_percent", app->pending_volume);
-    app->volume_ignore_external_until_us = g_get_monotonic_time() + 1200000;
+    volume_write_maybe_start(app);
     return G_SOURCE_REMOVE;
+}
+
+static void volume_write_note_value(SettingsApp *app, int value)
+{
+    app->pending_volume = CLAMP(value, 0, 100);
+    app->volume_write_pending = true;
+    if (!app->volume_source)
+        app->volume_source = g_timeout_add(450, volume_write_timeout, app);
 }
 
 static void volume_flush(SettingsApp *app)
 {
-    if (!app->volume_source)
-        return;
     g_clear_handle_id(&app->volume_source, g_source_remove);
-    screen_set_int("volume_percent", app->pending_volume);
-    app->volume_ignore_external_until_us = g_get_monotonic_time() + 1200000;
+    volume_write_maybe_start(app);
 }
 
 static void volume_changed(GtkRange *range, void *data)
@@ -262,23 +345,7 @@ static void volume_changed(GtkRange *range, void *data)
     SettingsApp *app = data;
     if (app->loading)
         return;
-    app->pending_volume = (int)gtk_range_get_value(range);
-    if (!app->volume_source)
-        app->volume_source = g_timeout_add(450, volume_write_timeout, app);
-}
-
-static bool read_volume_percent(int *percent)
-{
-    char buffer[64];
-    char *end = NULL;
-    gint64 value;
-    if (!read_screen_value("volume_percent", buffer, sizeof(buffer)))
-        return false;
-    value = g_ascii_strtoll(buffer, &end, 10);
-    if (end == buffer || *end != '\0' || value < 0 || value > 100)
-        return false;
-    *percent = (int)value;
-    return true;
+    volume_write_note_value(app, (int)gtk_range_get_value(range));
 }
 
 static void set_volume_scale_value(SettingsApp *app, int value)
@@ -290,19 +357,102 @@ static void set_volume_scale_value(SettingsApp *app, int value)
     app->loading = false;
 }
 
-static gboolean volume_refresh_timeout(void *data)
+static bool volume_display_page_visible(SettingsApp *app)
+{
+    const char *page;
+    if (!app->window || !app->stack)
+        return false;
+    page = gtk_stack_get_visible_child_name(app->stack);
+    return page && !strcmp(page, "display");
+}
+
+static void volume_refresh_request(SettingsApp *app);
+
+static void volume_read_ready(GObject *source, GAsyncResult *result, void *data)
 {
     SettingsApp *app = data;
-    int value;
-    if (app->volume_source || g_get_monotonic_time() < app->volume_ignore_external_until_us)
-        return G_SOURCE_CONTINUE;
-    if (read_volume_percent(&value)) {
-        gtk_widget_set_sensitive(GTK_WIDGET(app->volume_scale), true);
-        set_volume_scale_value(app, value);
-    } else {
-        gtk_widget_set_sensitive(GTK_WIDGET(app->volume_scale), false);
+    char *output = NULL;
+    char *error_output = NULL;
+    GError *error = NULL;
+    bool ok = g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &output, &error_output, &error);
+    bool cancelled = !ok && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    bool exited = ok && g_subprocess_get_if_exited(G_SUBPROCESS(source)) &&
+                  g_subprocess_get_exit_status(G_SUBPROCESS(source)) == 0;
+    int value = 0;
+    bool valid = exited && parse_volume_percent_text(output, &value);
+
+    if (app->volume_read_process == G_SUBPROCESS(source)) {
+        g_clear_object(&app->volume_read_process);
+        g_clear_object(&app->volume_read_cancel);
     }
+    if (cancelled) {
+        if (app->window && volume_display_page_visible(app))
+            volume_refresh_request(app);
+    } else if (app->window && volume_display_page_visible(app) && !volume_write_busy(app)) {
+        if (valid) {
+            gtk_widget_set_sensitive(GTK_WIDGET(app->volume_scale), true);
+            set_volume_scale_value(app, value);
+        } else {
+            gtk_widget_set_sensitive(GTK_WIDGET(app->volume_scale), false);
+        }
+    }
+    g_clear_error(&error);
+    g_free(output);
+    g_free(error_output);
+    settings_free(app);
+}
+
+static bool volume_read_start(SettingsApp *app)
+{
+    const char *argv[] = { SCREENCTL, "--get", "volume_percent", NULL };
+    GError *error = NULL;
+    GSubprocess *process;
+
+    if (app->volume_read_process)
+        return true;
+    process = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, &error);
+    if (!process) {
+        g_clear_error(&error);
+        return false;
+    }
+    app->volume_read_process = process;
+    app->volume_read_cancel = g_cancellable_new();
+    app->refs++;
+    g_subprocess_communicate_utf8_async(process, NULL, app->volume_read_cancel, volume_read_ready, app);
+    return true;
+}
+
+static void volume_refresh_request(SettingsApp *app)
+{
+    if (volume_write_busy(app))
+        return;
+    if (!volume_read_start(app) && app->window && volume_display_page_visible(app))
+        gtk_widget_set_sensitive(GTK_WIDGET(app->volume_scale), false);
+}
+
+static gboolean volume_refresh_timeout(void *data)
+{
+    volume_refresh_request(data);
     return G_SOURCE_CONTINUE;
+}
+
+static void volume_polling_set_page(SettingsApp *app, const char *page)
+{
+    if (page && !strcmp(page, "display")) {
+        if (!app->volume_refresh_source)
+            app->volume_refresh_source = g_timeout_add(1000, volume_refresh_timeout, app);
+        volume_refresh_request(app);
+        return;
+    }
+    g_clear_handle_id(&app->volume_refresh_source, g_source_remove);
+    if (app->volume_read_cancel)
+        g_cancellable_cancel(app->volume_read_cancel);
+}
+
+static void stack_visible_page_changed(GtkStack *stack, GParamSpec *pspec, void *data)
+{
+    (void)pspec;
+    volume_polling_set_page(data, gtk_stack_get_visible_child_name(stack));
 }
 
 static void timeout_changed(GtkDropDown *dropdown, GParamSpec *pspec, void *data)
@@ -403,8 +553,6 @@ static GtkWidget *row_box(const char *label_text, GtkWidget *control)
     gtk_box_append(GTK_BOX(box), control);
     return box;
 }
-
-static void settings_free(void *data);
 
 static bool keyboard_file(const char *path, bool executable)
 {
@@ -682,15 +830,7 @@ static void load_display_settings(SettingsApp *app)
     if (read_screen_value("volume_both_action", buffer, sizeof(buffer)))
         gtk_drop_down_set_selected(app->both_action_dropdown,
             (guint)action_selection_for_key("volume_both_action", buffer));
-    {
-        int volume;
-        if (read_volume_percent(&volume)) {
-            gtk_widget_set_sensitive(GTK_WIDGET(app->volume_scale), true);
-            gtk_range_set_value(GTK_RANGE(app->volume_scale), volume);
-        } else {
-            gtk_widget_set_sensitive(GTK_WIDGET(app->volume_scale), false);
-        }
-    }
+    gtk_widget_set_sensitive(GTK_WIDGET(app->volume_scale), false);
     app->loading = false;
 }
 
@@ -736,6 +876,8 @@ static void window_removed(GtkApplication *application, GtkWindow *window, void 
     brightness_flush(app);
     volume_flush(app);
     g_clear_handle_id(&app->volume_refresh_source, g_source_remove);
+    if (app->volume_read_cancel)
+        g_cancellable_cancel(app->volume_read_cancel);
     g_clear_handle_id(&app->usb_source, g_source_remove);
     g_clear_handle_id(&app->scan_source, g_source_remove);
     g_cancellable_cancel(app->cancel);
@@ -1330,6 +1472,7 @@ static void show_page(GtkApplication *gtk_app, const char *page)
         gtk_stack_add_titled(GTK_STACK(stack), build_voice_page(), "voice", _("Voice"));
     app->stack = GTK_STACK(stack);
     gtk_stack_set_visible_child_name(app->stack, page);
+    g_signal_connect(app->stack, "notify::visible-child-name", G_CALLBACK(stack_visible_page_changed), app);
     switcher = gtk_stack_switcher_new();
     gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(stack));
     gtk_widget_set_halign(switcher, GTK_ALIGN_CENTER);
@@ -1341,7 +1484,7 @@ static void show_page(GtkApplication *gtk_app, const char *page)
 
     load_display_settings(app);
     usb_refresh(app);
-    app->volume_refresh_source = g_timeout_add(1000, volume_refresh_timeout, app);
+    volume_polling_set_page(app, page);
     app->usb_source = g_timeout_add(2000, usb_refresh, app);
     gtk_window_present(GTK_WINDOW(window));
     wifi_start_scan(app);

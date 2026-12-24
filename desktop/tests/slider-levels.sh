@@ -42,20 +42,23 @@ for value in 0 50 100; do
     idle
     shown=$(timeout 4 "$1" volume "$value")
     levels=$(raw)
-    reported=$(amixer -c0 sget "$amp" | awk -F'[][]' '/Front Left: Playback/ {print $2}')
     restore
     echo "gain requested $value% returned $shown% raw $levels"
     [[ $levels == "${levels%,*},${levels%,*}" ]]
     level=${levels%,*}
-    test "$reported" = "$shown%"
-    (( level == 85*value/100 && shown >= value-1 && shown <= value+1 ))
+    if (( value == 0 )); then
+        expected=0
+    else
+        expected=$(( (450 + 4 * value + 5) / 10 ))
+    fi
+    (( level == expected && shown >= value-1 && shown <= value+1 ))
 done
 idle
 shown=$(timeout 4 "$1" volume 37 flush)
 levels=$(raw)
 echo "gain flush returned $shown% raw $levels"
 restore
-[[ $levels == "31,31" ]]
+[[ $levels == "60,60" ]]
 (( shown >= 36 && shown <= 37 ))
 restore
 sleep .5

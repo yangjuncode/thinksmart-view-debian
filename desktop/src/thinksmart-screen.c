@@ -314,7 +314,9 @@ static bool config_value_valid(const char *key, const char *value)
         return false;
     if (!strncmp(key, "volume_", 7)) {
         if ((!strcmp(key, "volume_up_action") && !strcmp(value, "volume-down")) ||
-            (!strcmp(key, "volume_down_action") && !strcmp(value, "volume-up")))
+            (!strcmp(key, "volume_down_action") && !strcmp(value, "volume-up")) ||
+            (!strcmp(key, "volume_both_action") &&
+             (!strcmp(value, "volume-up") || !strcmp(value, "volume-down"))))
             return false;
         return action_valid(value);
     }
@@ -553,8 +555,8 @@ static bool softvol_volume_configured(void)
             continue;
         *value++ = '\0';
         trim(line);
-        if (!strcmp(line, "VOLUME_CONTROL") && shell_value_is_softvol(value))
-            softvol = true;
+        if (!strcmp(line, "VOLUME_CONTROL"))
+            softvol = shell_value_is_softvol(value);
     }
     fclose(file);
     return softvol;
@@ -645,9 +647,9 @@ static bool amplifier_read_raw(int *raw)
         return false;
     if (run_amixer(argv, output, sizeof(output)) < 0)
         return false;
-    if (!parse_amixer_raw_pair(output, &left, &right) || left != right)
+    if (!parse_amixer_raw_pair(output, &left, &right))
         return false;
-    *raw = left;
+    *raw = (left + right + 1) / 2;
     return true;
 }
 
@@ -659,8 +661,11 @@ static bool amplifier_write_raw(int raw)
         (char *)AMIXER_PATH, (char *)"-c", (char *)AMIXER_CARD,
         (char *)"cset", (char *)AMP_VOLUME_CONTROL, values, NULL,
     };
+    int left, right;
     snprintf(values, sizeof(values), "%d,%d", raw, raw);
-    return hardware_volume_available() && run_amixer(argv, output, sizeof(output)) == 0;
+    if (!hardware_volume_available() || run_amixer(argv, output, sizeof(output)) < 0)
+        return false;
+    return parse_amixer_raw_pair(output, &left, &right) && left == raw && right == raw;
 }
 
 static bool volume_percent_from_raw(int raw, int *percent)
@@ -706,11 +711,7 @@ static bool save_volume_percent(int percent)
 
 static bool volume_write_verify_save_locked(int percent)
 {
-    const int expected = volume_percent_to_raw(percent);
-    int actual = -1;
-    if (!amplifier_write_raw(expected))
-        return false;
-    if (!amplifier_read_raw(&actual) || actual != expected)
+    if (!amplifier_write_raw(volume_percent_to_raw(percent)))
         return false;
     return save_volume_percent(percent);
 }
@@ -760,10 +761,14 @@ static void change_volume(int delta)
         next = 0;
     if (next > 100)
         next = 100;
-    if (next == current)
-        save_volume_percent(current);
-    else
+    if (next == current) {
+        if (raw == volume_percent_to_raw(current))
+            save_volume_percent(current);
+        else
+            volume_write_verify_save_locked(next);
+    } else {
         volume_write_verify_save_locked(next);
+    }
     volume_unlock(lock_fd);
 }
 
