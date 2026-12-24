@@ -625,3 +625,12 @@ msgstr ""
 #: src/settings-voice.c
 msgid "Only enrolled family members can wake it. Allow guests first or enroll a family member."
 msgstr ""
+
+msgid "Volume up"
+msgstr ""
+
+msgid "Volume down"
+msgstr ""
+
+msgid "System volume"
+msgstr ""

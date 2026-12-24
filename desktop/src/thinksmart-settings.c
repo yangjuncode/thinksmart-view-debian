@@ -48,6 +48,7 @@ typedef struct {
     bool keyboard_saved_suggestions;
     GtkSwitch *proximity_switch;
     GtkScale *brightness_scale;
+    GtkScale *volume_scale;
     GtkSpinButton *proximity_enter_spin;
     GtkSpinButton *proximity_exit_spin;
     GtkListBox *wifi_list;
@@ -67,6 +68,10 @@ typedef struct {
     int refs;
     guint brightness_source;
     int pending_brightness;
+    guint volume_source;
+    guint volume_refresh_source;
+    int pending_volume;
+    gint64 volume_ignore_external_until_us;
 } SettingsApp;
 
 typedef struct {
@@ -176,8 +181,10 @@ static bool usb_service_active(void)
 }
 
 static const int timeout_values[] = { 120000, 300000, 600000, 1200000, 1800000, 3600000 };
+#define BASE_ACTION_COUNT 6
 static const char *const action_values[] = {
     "none", "home", "settings", "screen-toggle", "brightness-up", "brightness-down",
+    "volume-up", "volume-down",
 };
 
 static int index_for_int(const int *values, size_t count, int value)
@@ -232,6 +239,72 @@ static void brightness_changed(GtkRange *range, void *data)
         app->brightness_source = g_timeout_add(450, brightness_write_timeout, app);
 }
 
+static gboolean volume_write_timeout(void *data)
+{
+    SettingsApp *app = data;
+    app->volume_source = 0;
+    screen_set_int("volume_percent", app->pending_volume);
+    app->volume_ignore_external_until_us = g_get_monotonic_time() + 1200000;
+    return G_SOURCE_REMOVE;
+}
+
+static void volume_flush(SettingsApp *app)
+{
+    if (!app->volume_source)
+        return;
+    g_clear_handle_id(&app->volume_source, g_source_remove);
+    screen_set_int("volume_percent", app->pending_volume);
+    app->volume_ignore_external_until_us = g_get_monotonic_time() + 1200000;
+}
+
+static void volume_changed(GtkRange *range, void *data)
+{
+    SettingsApp *app = data;
+    if (app->loading)
+        return;
+    app->pending_volume = (int)gtk_range_get_value(range);
+    if (!app->volume_source)
+        app->volume_source = g_timeout_add(450, volume_write_timeout, app);
+}
+
+static bool read_volume_percent(int *percent)
+{
+    char buffer[64];
+    char *end = NULL;
+    gint64 value;
+    if (!read_screen_value("volume_percent", buffer, sizeof(buffer)))
+        return false;
+    value = g_ascii_strtoll(buffer, &end, 10);
+    if (end == buffer || *end != '\0' || value < 0 || value > 100)
+        return false;
+    *percent = (int)value;
+    return true;
+}
+
+static void set_volume_scale_value(SettingsApp *app, int value)
+{
+    if ((int)gtk_range_get_value(GTK_RANGE(app->volume_scale)) == value)
+        return;
+    app->loading = true;
+    gtk_range_set_value(GTK_RANGE(app->volume_scale), value);
+    app->loading = false;
+}
+
+static gboolean volume_refresh_timeout(void *data)
+{
+    SettingsApp *app = data;
+    int value;
+    if (app->volume_source || g_get_monotonic_time() < app->volume_ignore_external_until_us)
+        return G_SOURCE_CONTINUE;
+    if (read_volume_percent(&value)) {
+        gtk_widget_set_sensitive(GTK_WIDGET(app->volume_scale), true);
+        set_volume_scale_value(app, value);
+    } else {
+        gtk_widget_set_sensitive(GTK_WIDGET(app->volume_scale), false);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 static void timeout_changed(GtkDropDown *dropdown, GParamSpec *pspec, void *data)
 {
     (void)pspec;
@@ -282,9 +355,26 @@ static void action_changed(GtkDropDown *dropdown, GParamSpec *pspec, void *data)
     const char *key = g_object_get_data(G_OBJECT(dropdown), "screen-key");
     guint selected = gtk_drop_down_get_selected(dropdown);
     SettingsApp *app = data;
-    if (app->loading || !key || selected >= G_N_ELEMENTS(action_values))
+    const char *action = NULL;
+    if (app->loading || !key)
         return;
-    screen_set_value(key, action_values[selected]);
+    if (selected < BASE_ACTION_COUNT)
+        action = action_values[selected];
+    else if (selected == BASE_ACTION_COUNT && !strcmp(key, "volume_up_action"))
+        action = "volume-up";
+    else if (selected == BASE_ACTION_COUNT && !strcmp(key, "volume_down_action"))
+        action = "volume-down";
+    if (action)
+        screen_set_value(key, action);
+}
+
+static int action_selection_for_key(const char *key, const char *value)
+{
+    if (!strcmp(key, "volume_up_action") && !strcmp(value, "volume-up"))
+        return BASE_ACTION_COUNT;
+    if (!strcmp(key, "volume_down_action") && !strcmp(value, "volume-down"))
+        return BASE_ACTION_COUNT;
+    return index_for_string(action_values, BASE_ACTION_COUNT, value);
 }
 
 static GtkWidget *label_widget(const char *text, bool heading)
@@ -528,22 +618,30 @@ static GtkWidget *build_display_page(SettingsApp *app)
 
     gtk_box_append(GTK_BOX(box), label_widget(_("Volume keys"), true));
     {
-        char *labels[] = { _("None"), _("Home"), _("Settings"), _("Toggle screen"), _("Brightness up"), _("Brightness down") };
-        app->up_action_dropdown = GTK_DROP_DOWN(string_dropdown(labels, G_N_ELEMENTS(labels)));
+        char *up_labels[] = { _("None"), _("Home"), _("Settings"), _("Toggle screen"), _("Brightness up"), _("Brightness down"), _("Volume up") };
+        char *down_labels[] = { _("None"), _("Home"), _("Settings"), _("Toggle screen"), _("Brightness up"), _("Brightness down"), _("Volume down") };
+        char *both_labels[] = { _("None"), _("Home"), _("Settings"), _("Toggle screen"), _("Brightness up"), _("Brightness down") };
+        app->up_action_dropdown = GTK_DROP_DOWN(string_dropdown(up_labels, G_N_ELEMENTS(up_labels)));
         g_object_set_data(G_OBJECT(app->up_action_dropdown), "screen-key", (void *)"volume_up_action");
         gtk_box_append(GTK_BOX(box), row_box(_("Volume Up"), GTK_WIDGET(app->up_action_dropdown)));
         g_signal_connect(app->up_action_dropdown, "notify::selected", G_CALLBACK(action_changed), app);
 
-        app->down_action_dropdown = GTK_DROP_DOWN(string_dropdown(labels, G_N_ELEMENTS(labels)));
+        app->down_action_dropdown = GTK_DROP_DOWN(string_dropdown(down_labels, G_N_ELEMENTS(down_labels)));
         g_object_set_data(G_OBJECT(app->down_action_dropdown), "screen-key", (void *)"volume_down_action");
         gtk_box_append(GTK_BOX(box), row_box(_("Volume Down"), GTK_WIDGET(app->down_action_dropdown)));
         g_signal_connect(app->down_action_dropdown, "notify::selected", G_CALLBACK(action_changed), app);
 
-        app->both_action_dropdown = GTK_DROP_DOWN(string_dropdown(labels, G_N_ELEMENTS(labels)));
+        app->both_action_dropdown = GTK_DROP_DOWN(string_dropdown(both_labels, G_N_ELEMENTS(both_labels)));
         g_object_set_data(G_OBJECT(app->both_action_dropdown), "screen-key", (void *)"volume_both_action");
         gtk_box_append(GTK_BOX(box), row_box(_("Both together"), GTK_WIDGET(app->both_action_dropdown)));
         g_signal_connect(app->both_action_dropdown, "notify::selected", G_CALLBACK(action_changed), app);
     }
+
+    app->volume_scale = GTK_SCALE(gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 1));
+    gtk_scale_set_draw_value(app->volume_scale, true);
+    gtk_widget_set_hexpand(GTK_WIDGET(app->volume_scale), true);
+    gtk_box_append(GTK_BOX(box), row_box(_("System volume"), GTK_WIDGET(app->volume_scale)));
+    g_signal_connect(app->volume_scale, "value-changed", G_CALLBACK(volume_changed), app);
 
     app->status_label = GTK_LABEL(label_widget("", false));
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(app->status_label));
@@ -577,13 +675,22 @@ static void load_display_settings(SettingsApp *app)
     gtk_spin_button_set_value(app->proximity_exit_spin, read_screen_int("proximity_exit_raw", 42));
     if (read_screen_value("volume_up_action", buffer, sizeof(buffer)))
         gtk_drop_down_set_selected(app->up_action_dropdown,
-            (guint)index_for_string(action_values, G_N_ELEMENTS(action_values), buffer));
+            (guint)action_selection_for_key("volume_up_action", buffer));
     if (read_screen_value("volume_down_action", buffer, sizeof(buffer)))
         gtk_drop_down_set_selected(app->down_action_dropdown,
-            (guint)index_for_string(action_values, G_N_ELEMENTS(action_values), buffer));
+            (guint)action_selection_for_key("volume_down_action", buffer));
     if (read_screen_value("volume_both_action", buffer, sizeof(buffer)))
         gtk_drop_down_set_selected(app->both_action_dropdown,
-            (guint)index_for_string(action_values, G_N_ELEMENTS(action_values), buffer));
+            (guint)action_selection_for_key("volume_both_action", buffer));
+    {
+        int volume;
+        if (read_volume_percent(&volume)) {
+            gtk_widget_set_sensitive(GTK_WIDGET(app->volume_scale), true);
+            gtk_range_set_value(GTK_RANGE(app->volume_scale), volume);
+        } else {
+            gtk_widget_set_sensitive(GTK_WIDGET(app->volume_scale), false);
+        }
+    }
     app->loading = false;
 }
 
@@ -627,6 +734,8 @@ static void window_removed(GtkApplication *application, GtkWindow *window, void 
         g_object_remove_weak_pointer(G_OBJECT(app->connect_dialog), (gpointer *)&app->connect_dialog);
     app->window = NULL;
     brightness_flush(app);
+    volume_flush(app);
+    g_clear_handle_id(&app->volume_refresh_source, g_source_remove);
     g_clear_handle_id(&app->usb_source, g_source_remove);
     g_clear_handle_id(&app->scan_source, g_source_remove);
     g_cancellable_cancel(app->cancel);
@@ -1232,6 +1341,7 @@ static void show_page(GtkApplication *gtk_app, const char *page)
 
     load_display_settings(app);
     usb_refresh(app);
+    app->volume_refresh_source = g_timeout_add(1000, volume_refresh_timeout, app);
     app->usb_source = g_timeout_add(2000, usb_refresh, app);
     gtk_window_present(GTK_WINDOW(window));
     wifi_start_scan(app);

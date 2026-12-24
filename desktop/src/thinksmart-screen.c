@@ -23,6 +23,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -41,6 +42,30 @@
 #define BACKLIGHT_MAX_PATH BACKLIGHT_DIR "/max_brightness"
 #define HOME_ACTION "/usr/local/sbin/thinksmart-home.sh"
 #define SETTINGS_APP "/usr/local/bin/thinksmart-settings"
+#ifndef AMIXER_PATH
+#define AMIXER_PATH "/usr/bin/amixer"
+#endif
+#ifndef AMIXER_CARD
+#define AMIXER_CARD "cd18781y"
+#endif
+#ifndef AMP_VOLUME_CONTROL
+#define AMP_VOLUME_CONTROL "name=Speaker Amp Master Playback Volume"
+#endif
+#ifndef AUDIO_DEFAULTS_PATH
+#define AUDIO_DEFAULTS_PATH "/etc/default/thinksmart-audio"
+#endif
+#ifndef VOLUME_STATE_DIR
+#define VOLUME_STATE_DIR "/var/lib/thinksmart"
+#endif
+#ifndef VOLUME_STATE_PATH
+#define VOLUME_STATE_PATH VOLUME_STATE_DIR "/volume"
+#endif
+#ifndef VOLUME_MODE_PATH
+#define VOLUME_MODE_PATH "/sys/module/snd_soc_tas5782m/parameters/volume_mode"
+#endif
+#ifndef VOLUME_LOCK_PATH
+#define VOLUME_LOCK_PATH "/run/thinksmart-volume.lock"
+#endif
 
 #define MAX_INPUT_DEVICES 32
 #define PROXIMITY_ON_MS 1000
@@ -273,6 +298,7 @@ static bool action_valid(const char *value)
 {
     static const char *const actions[] = {
         "none", "home", "settings", "screen-toggle", "brightness-up", "brightness-down",
+        "volume-up", "volume-down",
     };
     for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]); i++) {
         if (!strcmp(value, actions[i]))
@@ -286,8 +312,12 @@ static bool config_value_valid(const char *key, const char *value)
     struct config test;
     if (!config_key_known(key) || !value || !*value)
         return false;
-    if (!strncmp(key, "volume_", 7))
+    if (!strncmp(key, "volume_", 7)) {
+        if ((!strcmp(key, "volume_up_action") && !strcmp(value, "volume-down")) ||
+            (!strcmp(key, "volume_down_action") && !strcmp(value, "volume-up")))
+            return false;
         return action_valid(value);
+    }
     if (!strcmp(key, "blank_mode"))
         return !strcmp(value, "dpms") || !strcmp(value, "backlight");
     config_defaults(&test);
@@ -393,8 +423,358 @@ static const char *keyboard_key(const char *key)
 #define KEYBOARD_PATH "/etc/thinksmart/keyboard.conf"
 #endif
 
+static int run_amixer(char *const argv[], char *output, size_t output_size)
+{
+    int pipefd[2];
+    pid_t pid;
+    pid_t waited;
+    size_t used = 0;
+    int status = 0;
+    struct sigaction old_action;
+    struct sigaction default_action = { .sa_handler = SIG_DFL };
+    bool waitable = false;
+
+    if (output_size)
+        output[0] = '\0';
+    if (pipe(pipefd) < 0)
+        return -1;
+    sigemptyset(&default_action.sa_mask);
+    /* The daemon ignores SIGCHLD so fire-and-forget helpers do not become zombies, but Linux then
+       auto-reaps this child before waitpid(). Make only this short fork/wait cycle waitable. */
+    waitable = sigaction(SIGCHLD, &default_action, &old_action) == 0;
+    pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        if (waitable)
+            sigaction(SIGCHLD, &old_action, NULL);
+        return -1;
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        dup2(pipefd[1], STDERR_FILENO);
+        if (pipefd[1] > STDERR_FILENO)
+            close(pipefd[1]);
+        execv(AMIXER_PATH, argv);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    for (;;) {
+        char buffer[512];
+        ssize_t count = read(pipefd[0], buffer, sizeof(buffer));
+        if (count < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (!count)
+            break;
+        if (output_size && used + 1 < output_size) {
+            size_t copy = (size_t)count;
+            if (copy > output_size - used - 1)
+                copy = output_size - used - 1;
+            memcpy(output + used, buffer, copy);
+            used += copy;
+            output[used] = '\0';
+        }
+    }
+    close(pipefd[0]);
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waitable) {
+        sigaction(SIGCHLD, &old_action, NULL);
+        while (waitpid(-1, NULL, WNOHANG) > 0)
+            ;
+    }
+    if (waited != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        return -1;
+    return 0;
+}
+
+static bool parse_amixer_raw_pair(const char *output, int *left, int *right)
+{
+    const char *values = strstr(output, ": values=");
+    char *end = NULL;
+    long first, second;
+    if (!values)
+        return false;
+    values += strlen(": values=");
+    first = strtol(values, &end, 10);
+    if (end == values || *end != ',')
+        return false;
+    values = end + 1;
+    second = strtol(values, &end, 10);
+    if (end == values)
+        return false;
+    if (first < 0 || first > 85 || second < 0 || second > 85)
+        return false;
+    *left = (int)first;
+    *right = (int)second;
+    return true;
+}
+
+static bool shell_value_is_softvol(char *value)
+{
+    char *end;
+    trim(value);
+    if (*value == '\'' || *value == '"') {
+        const char quote = *value++;
+        end = strchr(value, quote);
+        if (!end)
+            return false;
+        *end = '\0';
+        return !strcmp(value, "softvol");
+    }
+    for (end = value; *end; end++) {
+        if (isspace((unsigned char)*end)) {
+            *end = '\0';
+            break;
+        }
+    }
+    return !strcmp(value, "softvol");
+}
+
+static bool softvol_volume_configured(void)
+{
+    char line[256];
+    FILE *file = fopen(AUDIO_DEFAULTS_PATH, "r");
+    bool softvol = false;
+    if (!file)
+        return false;
+    while (fgets(line, sizeof(line), file)) {
+        char *value;
+        trim(line);
+        if (!*line || *line == '#')
+            continue;
+        value = strchr(line, '=');
+        if (!value)
+            continue;
+        *value++ = '\0';
+        trim(line);
+        if (!strcmp(line, "VOLUME_CONTROL") && shell_value_is_softvol(value))
+            softvol = true;
+    }
+    fclose(file);
+    return softvol;
+}
+
+static bool hardware_volume_available(void)
+{
+    return access(VOLUME_MODE_PATH, F_OK) == 0 &&
+           !softvol_volume_configured();
+}
+
+static int volume_percent_to_raw(int percent)
+{
+    if (percent <= 0)
+        return 0;
+    return (450 + 4 * percent + 5) / 10;
+}
+
+static int volume_raw_to_percent(int raw)
+{
+    const long estimate_twice = (long)(raw - 45) * 5;
+    int best = 0;
+    int best_difference = INT_MAX;
+    long best_tie = LONG_MAX;
+    if (raw <= 0)
+        return 0;
+    for (int percent = 0; percent <= 100; percent++) {
+        const int difference = abs(volume_percent_to_raw(percent) - raw);
+        const long tie = labs((long)percent * 2 - estimate_twice);
+        if (difference < best_difference || (difference == best_difference && tie < best_tie)) {
+            best = percent;
+            best_difference = difference;
+            best_tie = tie;
+        }
+    }
+    return best;
+}
+
+static bool read_saved_volume(int *percent)
+{
+    char buffer[64];
+    int fd = open(VOLUME_STATE_PATH, O_RDONLY | O_CLOEXEC);
+    ssize_t length;
+    long value;
+    if (fd < 0)
+        return false;
+    length = read(fd, buffer, sizeof(buffer) - 1);
+    close(fd);
+    if (length <= 0)
+        return false;
+    buffer[length] = '\0';
+    trim(buffer);
+    if (!strict_int(buffer, &value) || value < 0 || value > 100)
+        return false;
+    *percent = (int)value;
+    return true;
+}
+
+static int volume_lock(void)
+{
+    int fd = open(VOLUME_LOCK_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return -1;
+    if (flock(fd, LOCK_EX) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void volume_unlock(int fd)
+{
+    if (fd >= 0) {
+        flock(fd, LOCK_UN);
+        close(fd);
+    }
+}
+
+static bool amplifier_read_raw(int *raw)
+{
+    char output[2048];
+    char *argv[] = {
+        (char *)AMIXER_PATH, (char *)"-c", (char *)AMIXER_CARD,
+        (char *)"cget", (char *)AMP_VOLUME_CONTROL, NULL,
+    };
+    int left, right;
+    if (!hardware_volume_available())
+        return false;
+    if (run_amixer(argv, output, sizeof(output)) < 0)
+        return false;
+    if (!parse_amixer_raw_pair(output, &left, &right) || left != right)
+        return false;
+    *raw = left;
+    return true;
+}
+
+static bool amplifier_write_raw(int raw)
+{
+    char output[2048];
+    char values[32];
+    char *argv[] = {
+        (char *)AMIXER_PATH, (char *)"-c", (char *)AMIXER_CARD,
+        (char *)"cset", (char *)AMP_VOLUME_CONTROL, values, NULL,
+    };
+    snprintf(values, sizeof(values), "%d,%d", raw, raw);
+    return hardware_volume_available() && run_amixer(argv, output, sizeof(output)) == 0;
+}
+
+static bool volume_percent_from_raw(int raw, int *percent)
+{
+    int saved;
+    if (raw < 0 || raw > 85)
+        return false;
+    if (read_saved_volume(&saved) && volume_percent_to_raw(saved) == raw) {
+        *percent = saved;
+        return true;
+    }
+    *percent = volume_raw_to_percent(raw);
+    return true;
+}
+
+static bool save_volume_percent(int percent)
+{
+    char pattern[PATH_MAX];
+    char text[16];
+    int fd;
+    int length;
+    bool written, synced;
+    int close_rc;
+
+    if (snprintf(pattern, sizeof(pattern), "%s/.volume.XXXXXX", VOLUME_STATE_DIR) >= (int)sizeof(pattern))
+        return false;
+    mkdir(VOLUME_STATE_DIR, 0755);
+    fd = mkstemp(pattern);
+    if (fd < 0)
+        return false;
+    length = snprintf(text, sizeof(text), "%d\n", percent);
+    written = write(fd, text, (size_t)length) == length;
+    synced = written && fsync(fd) == 0;
+    close_rc = close(fd);
+    if (written && synced && close_rc == 0) {
+        chmod(pattern, 0644);
+        if (rename(pattern, VOLUME_STATE_PATH) == 0)
+            return true;
+    }
+    unlink(pattern);
+    return false;
+}
+
+static bool volume_write_verify_save_locked(int percent)
+{
+    const int expected = volume_percent_to_raw(percent);
+    int actual = -1;
+    if (!amplifier_write_raw(expected))
+        return false;
+    if (!amplifier_read_raw(&actual) || actual != expected)
+        return false;
+    return save_volume_percent(percent);
+}
+
+static int volume_get_percent(int *percent)
+{
+    int lock_fd = volume_lock();
+    int raw;
+    int result = 1;
+    if (lock_fd < 0)
+        return 1;
+    if (amplifier_read_raw(&raw) && volume_percent_from_raw(raw, percent))
+        result = 0;
+    volume_unlock(lock_fd);
+    return result;
+}
+
+static int volume_set_percent(int percent, bool echo)
+{
+    int lock_fd;
+    int result = 1;
+    if (percent < 0 || percent > 100)
+        return 2;
+    lock_fd = volume_lock();
+    if (lock_fd < 0)
+        return 1;
+    if (volume_write_verify_save_locked(percent))
+        result = 0;
+    volume_unlock(lock_fd);
+    if (!result && echo)
+        printf("%d\n", percent);
+    return result;
+}
+
+static void change_volume(int delta)
+{
+    int lock_fd = volume_lock();
+    int raw, current, next;
+    if (lock_fd < 0)
+        return;
+    if (!amplifier_read_raw(&raw) || !volume_percent_from_raw(raw, &current)) {
+        volume_unlock(lock_fd);
+        return;
+    }
+    next = current + delta;
+    if (next < 0)
+        next = 0;
+    if (next > 100)
+        next = 100;
+    if (next == current)
+        save_volume_percent(current);
+    else
+        volume_write_verify_save_locked(next);
+    volume_unlock(lock_fd);
+}
+
 static int write_config_pair(const char *key, const char *value, bool notify)
 {
+    if (!strcmp(key, "volume_percent")) {
+        long percent;
+        if (!strict_int(value, &percent) || percent < 0 || percent > 100)
+            return 2;
+        return volume_set_percent((int)percent, true);
+    }
     const char *field = keyboard_key(key);
     const char *path = field ? KEYBOARD_PATH : CONFIG_PATH;
     const char *tmp = field ? KEYBOARD_PATH ".tmp" : CONFIG_TMP_PATH;
@@ -948,6 +1328,10 @@ static void run_action(struct state *state, const char *action)
         change_brightness(state, 5);
     } else if (!strcmp(action, "brightness-down")) {
         change_brightness(state, -5);
+    } else if (!strcmp(action, "volume-up")) {
+        change_volume(5);
+    } else if (!strcmp(action, "volume-down")) {
+        change_volume(-5);
     } else if (!strncmp(action, "command:", 8)) {
         spawn_shell_command(action + 8);
     }
@@ -1397,6 +1781,15 @@ static int event_loop(struct state *state, int hotplug)
 
 static int cli_get(const char *key)
 {
+    if (!strcmp(key, "volume_percent")) {
+        int percent;
+        if (volume_get_percent(&percent)) {
+            fprintf(stderr, "hardware amplifier volume is unavailable\n");
+            return 1;
+        }
+        printf("%d\n", percent);
+        return 0;
+    }
     const char *field = keyboard_key(key);
     if (field) {
         bool backend = !strcmp(field, "backend");

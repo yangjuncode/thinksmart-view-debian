@@ -622,3 +622,12 @@ msgstr "已隔离不兼容的声纹数据。请重新录入家人声纹。"
 #: src/settings-voice.c
 msgid "Only enrolled family members can wake it. Allow guests first or enroll a family member."
 msgstr "只有已录入的家人才能唤醒。请先允许访客，或录入一位家人。"
+
+msgid "Volume up"
+msgstr "音量加"
+
+msgid "Volume down"
+msgstr "音量减"
+
+msgid "System volume"
+msgstr "系统音量"
