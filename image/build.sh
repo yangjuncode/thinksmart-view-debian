@@ -556,9 +556,18 @@ case "$LOCALE" in
     ""|*[!A-Za-z0-9_.@-]*) echo "invalid LOCALE $LOCALE" >&2; exit 1 ;;
 esac
 printf 'LANG=%s\n' "$LOCALE" > "$R/etc/default/locale"
+LOCALES_TO_GEN=""
 if [ "$LOCALE" != C.UTF-8 ]; then
-    grep -qxF "$LOCALE UTF-8" "$R/usr/share/i18n/SUPPORTED" || { echo "unknown UTF-8 LOCALE $LOCALE" >&2; exit 1; }
-    grep -qxF "$LOCALE UTF-8" "$R/etc/locale.gen" || echo "$LOCALE UTF-8" >> "$R/etc/locale.gen"
+    LOCALES_TO_GEN="$LOCALE"
+fi
+if [ "$DESKTOP" = 1 ]; then
+    LOCALES_TO_GEN="$LOCALES_TO_GEN en_US.UTF-8 zh_CN.UTF-8"
+fi
+if [ -n "$LOCALES_TO_GEN" ]; then
+    for loc in $LOCALES_TO_GEN; do
+        grep -qxF "$loc UTF-8" "$R/usr/share/i18n/SUPPORTED" || { echo "unknown UTF-8 LOCALE $loc" >&2; exit 1; }
+        grep -qxF "$loc UTF-8" "$R/etc/locale.gen" || echo "$loc UTF-8" >> "$R/etc/locale.gen"
+    done
     in_chroot locale-gen >/dev/null
 fi
 ln -sf "/usr/share/zoneinfo/$TIMEZONE" "$R/etc/localtime"

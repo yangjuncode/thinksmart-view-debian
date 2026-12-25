@@ -15,6 +15,120 @@
 
 #include "settings-voice.h"
 
+typedef struct {
+    char *locale_dir;
+    gchar *data;
+    gsize size;
+    guint32 nstrings;
+    guint32 orig_offset;
+    guint32 trans_offset;
+    bool swapped;
+    bool loaded;
+    bool active_zh;
+} MoCatalog;
+
+static MoCatalog mo_catalog;
+
+static guint32 mo_u32(const guint8 *buf, gsize off, bool swapped)
+{
+    guint32 v;
+    memcpy(&v, buf + off, sizeof(v));
+    return swapped ? GUINT32_SWAP_LE_BE(v) : v;
+}
+
+static void mo_catalog_load(void)
+{
+    if (mo_catalog.loaded)
+        return;
+    mo_catalog.loaded = true;
+    const char *dir = mo_catalog.locale_dir ? mo_catalog.locale_dir : "/usr/local/share/locale";
+    g_autofree char *path = g_build_filename(dir, "zh_CN", "LC_MESSAGES", "thinksmart-settings.mo", NULL);
+    gchar *data = NULL;
+    gsize size = 0;
+    if (!g_file_get_contents(path, &data, &size, NULL) || !data || size < 28) {
+        g_free(data);
+        return;
+    }
+    const guint8 *buf = (const guint8 *)data;
+    guint32 magic;
+    memcpy(&magic, buf, sizeof(magic));
+    bool swapped = false;
+    if (magic == 0x950412deU)
+        swapped = false;
+    else if (magic == 0xde120495U)
+        swapped = true;
+    else {
+        g_free(data);
+        return;
+    }
+    guint32 nstrings = mo_u32(buf, 8, swapped);
+    guint32 orig_off = mo_u32(buf, 12, swapped);
+    guint32 trans_off = mo_u32(buf, 16, swapped);
+    if (orig_off > size || trans_off > size ||
+        nstrings > (size - orig_off) / 8 || nstrings > (size - trans_off) / 8) {
+        g_free(data);
+        return;
+    }
+    mo_catalog.data = data;
+    mo_catalog.size = size;
+    mo_catalog.nstrings = nstrings;
+    mo_catalog.orig_offset = orig_off;
+    mo_catalog.trans_offset = trans_off;
+    mo_catalog.swapped = swapped;
+}
+
+void settings_i18n_set_locale_dir(const char *dir)
+{
+    g_free(mo_catalog.locale_dir);
+    mo_catalog.locale_dir = g_strdup(dir && *dir ? dir : "/usr/local/share/locale");
+    g_clear_pointer(&mo_catalog.data, g_free);
+    mo_catalog.size = 0;
+    mo_catalog.loaded = false;
+}
+
+void settings_i18n_set_zh(bool enabled)
+{
+    mo_catalog.active_zh = enabled;
+}
+
+bool settings_i18n_is_zh(void)
+{
+    return mo_catalog.active_zh;
+}
+
+char *settings_translate(const char *msgid)
+{
+    if (!msgid || !*msgid || !mo_catalog.active_zh)
+        return (char *)msgid;
+    mo_catalog_load();
+    if (mo_catalog.data) {
+        const guint8 *buf = (const guint8 *)mo_catalog.data;
+        guint32 lo = 0, hi = mo_catalog.nstrings;
+        while (lo < hi) {
+            guint32 mid = lo + (hi - lo) / 2;
+            guint32 olen = mo_u32(buf, mo_catalog.orig_offset + (gsize)mid * 8, mo_catalog.swapped);
+            guint32 ooff = mo_u32(buf, mo_catalog.orig_offset + (gsize)mid * 8 + 4, mo_catalog.swapped);
+            if (ooff >= mo_catalog.size || olen >= mo_catalog.size - ooff || buf[ooff + olen] != '\0')
+                break;
+            int cmp = strcmp(msgid, (const char *)(buf + ooff));
+            if (cmp == 0) {
+                guint32 tlen = mo_u32(buf, mo_catalog.trans_offset + (gsize)mid * 8, mo_catalog.swapped);
+                guint32 toff = mo_u32(buf, mo_catalog.trans_offset + (gsize)mid * 8 + 4, mo_catalog.swapped);
+                if (toff < mo_catalog.size && tlen < mo_catalog.size - toff &&
+                    buf[toff + tlen] == '\0' && tlen > 0)
+                    return (char *)(buf + toff);
+                return (char *)msgid;
+            }
+            if (cmp < 0)
+                hi = mid;
+            else
+                lo = mid + 1;
+        }
+        return (char *)msgid;
+    }
+    return dgettext("thinksmart-settings", msgid);
+}
+
 #define WAKE_NAME "org.thinksmart.Wake1"
 #define WAKE_PATH "/org/thinksmart/Wake1"
 #define WAKE_IFACE "org.thinksmart.Wake1"
@@ -48,6 +162,8 @@ typedef struct {
     GtkLabel *gate;
     GtkLabel *note;
     GtkLabel *message;
+    GtkLabel *wake_badge;
+    GtkLabel *speaker_badge;
     GtkExpander *expander;
     GtkBox *advanced;
     GtkDropDown *member;
@@ -78,6 +194,9 @@ typedef struct {
     guint watcher;
     guint status_sub;
     guint config_sub;
+    guint candidate_sub;
+    guint detected_sub;
+    guint wake_badge_timer;
     guint gen;
     char *owner;
     char *last_error;
@@ -166,6 +285,10 @@ static void voice_unref(Voice *voice)
             g_dbus_connection_signal_unsubscribe(voice->bus, voice->status_sub);
         if (voice->config_sub)
             g_dbus_connection_signal_unsubscribe(voice->bus, voice->config_sub);
+        if (voice->candidate_sub)
+            g_dbus_connection_signal_unsubscribe(voice->bus, voice->candidate_sub);
+        if (voice->detected_sub)
+            g_dbus_connection_signal_unsubscribe(voice->bus, voice->detected_sub);
         if (voice->enroll_sub)
             g_dbus_connection_signal_unsubscribe(voice->bus, voice->enroll_sub);
     }
@@ -268,6 +391,52 @@ static void message(Voice *voice, const char *text, bool error)
         gtk_widget_remove_css_class(GTK_WIDGET(voice->message), "error");
 }
 
+static void badge_set(GtkLabel *label, const char *text, const char *style_class)
+{
+    if (!label)
+        return;
+    gtk_widget_remove_css_class(GTK_WIDGET(label), "wake-badge-ok");
+    gtk_widget_remove_css_class(GTK_WIDGET(label), "wake-badge-warn");
+    gtk_widget_remove_css_class(GTK_WIDGET(label), "wake-badge-pending");
+    if (text && *text) {
+        gtk_label_set_text(label, text);
+        if (style_class)
+            gtk_widget_add_css_class(GTK_WIDGET(label), style_class);
+        gtk_widget_set_visible(GTK_WIDGET(label), TRUE);
+    } else {
+        gtk_label_set_text(label, "");
+        gtk_widget_set_visible(GTK_WIDGET(label), FALSE);
+    }
+}
+
+static void clear_wake_badge_timer(Voice *voice)
+{
+    if (voice->wake_badge_timer) {
+        g_source_remove(voice->wake_badge_timer);
+        voice->wake_badge_timer = 0;
+    }
+}
+
+static gboolean on_wake_badge_timeout(gpointer data)
+{
+    Voice *voice = data;
+    GObject *page = g_weak_ref_get(&voice->page);
+    voice->wake_badge_timer = 0;
+    if (page) {
+        badge_set(voice->wake_badge, "", NULL);
+        badge_set(voice->speaker_badge, "", NULL);
+        g_object_unref(page);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static bool speaker_configured(Voice *voice)
+{
+    return voice->loaded && voice->speaker_ok &&
+           !strcmp(lookup_text(voice->current, "speaker_mode"), "on") &&
+           voice->speakers > 0;
+}
+
 static void refresh_state(Voice *voice)
 {
     char *text;
@@ -302,6 +471,10 @@ static void refresh_state(Voice *voice)
     else
         gtk_label_set_text(voice->note, "");
     gtk_label_set_text(voice->gate, _("Only the energy gate is in use: no separate speech detector is installed."));
+    if (!voice->loaded || !voice->enabled_on)
+        badge_set(voice->wake_badge, "", NULL);
+    if (!voice->loaded || !voice->enabled_on || !speaker_configured(voice))
+        badge_set(voice->speaker_badge, "", NULL);
 }
 
 static void set_last_error(Voice *voice, const char *text)
@@ -395,6 +568,9 @@ static void clear_widgets(Voice *voice)
     voice->speakers = 0;
     voice->busy = FALSE;
     voice->members_listed = FALSE;
+    clear_wake_badge_timer(voice);
+    badge_set(voice->wake_badge, "", NULL);
+    badge_set(voice->speaker_badge, "", NULL);
     set_last_error(voice, "");
 }
 
@@ -409,6 +585,7 @@ static void cancel_reads(Voice *voice)
 
 static void detach(Voice *voice)
 {
+    clear_wake_badge_timer(voice);
     enroll_cancel_if_needed(voice);
     cancel_reads(voice);
     if (voice->bus) {
@@ -416,11 +593,17 @@ static void detach(Voice *voice)
             g_dbus_connection_signal_unsubscribe(voice->bus, voice->status_sub);
         if (voice->config_sub)
             g_dbus_connection_signal_unsubscribe(voice->bus, voice->config_sub);
+        if (voice->candidate_sub)
+            g_dbus_connection_signal_unsubscribe(voice->bus, voice->candidate_sub);
+        if (voice->detected_sub)
+            g_dbus_connection_signal_unsubscribe(voice->bus, voice->detected_sub);
         if (voice->enroll_sub)
             g_dbus_connection_signal_unsubscribe(voice->bus, voice->enroll_sub);
     }
     voice->status_sub = 0;
     voice->config_sub = 0;
+    voice->candidate_sub = 0;
+    voice->detected_sub = 0;
     voice->enroll_sub = 0;
     g_clear_object(&voice->bus);
     g_free(voice->owner);
@@ -1056,6 +1239,63 @@ static void on_signal(GDBusConnection *bus, const char *sender, const char *path
     sensitivity(voice);
 }
 
+static void on_wake_event(GDBusConnection *bus, const char *sender, const char *path, const char *interface,
+                          const char *signal, GVariant *params, gpointer data)
+{
+    Voice *voice = data;
+    GObject *page = g_weak_ref_get(&voice->page);
+    GVariant *dict;
+    const char *kw;
+    const char *kw_name;
+    g_autoptr(GDateTime) now = NULL;
+    g_autofree char *now_str = NULL;
+    (void)bus; (void)sender; (void)path; (void)interface;
+    if (!page)
+        return;
+    g_object_unref(page);
+    if (!voice->loaded || !voice->enabled_on)
+        return;
+    dict = g_variant_get_child_value(params, 0);
+    kw = lookup_text(dict, "keyword");
+    kw_name = keyword_label(voice, kw);
+    now = g_date_time_new_now_local();
+    now_str = now ? g_date_time_format(now, "%H:%M:%S") : g_strdup("");
+    if (kw_name && *kw_name) {
+        g_autofree char *text = g_strdup_printf(_("Detected: %s (%s)"), kw_name, now_str);
+        badge_set(voice->wake_badge, text, "wake-badge-ok");
+    }
+    if (!strcmp(signal, "WakeCandidate")) {
+        if (speaker_configured(voice))
+            badge_set(voice->speaker_badge, _("Checking voiceprint…"), "wake-badge-pending");
+        else
+            badge_set(voice->speaker_badge, "", NULL);
+    } else if (!strcmp(signal, "WakeDetected")) {
+        const char *status = lookup_text(dict, "status");
+        if (!speaker_configured(voice) || !strcmp(status, "disabled") || !strcmp(status, "unenrolled")) {
+            badge_set(voice->speaker_badge, "", NULL);
+        } else if (!strcmp(status, "matched")) {
+            const char *name = lookup_text(dict, "speaker_name");
+            double score = 0.0;
+            g_autofree char *text = NULL;
+            if (!name || !*name)
+                name = lookup_text(dict, "speaker_id");
+            if (g_variant_lookup(dict, "speaker_score", "d", &score))
+                text = g_strdup_printf(_("Identified: %s (%.2f)"), name, score);
+            else
+                text = g_strdup_printf(_("Identified: %s"), name);
+            badge_set(voice->speaker_badge, text, "wake-badge-ok");
+        } else if (!strcmp(status, "ambiguous")) {
+            badge_set(voice->speaker_badge, _("Voiceprint ambiguous"), "wake-badge-warn");
+        } else {
+            badge_set(voice->speaker_badge, _("Voiceprint not recognized"), "wake-badge-warn");
+        }
+    }
+    clear_wake_badge_timer(voice);
+    voice->wake_badge_timer = g_timeout_add_seconds_full(
+        G_PRIORITY_DEFAULT, 10, on_wake_badge_timeout, voice_ref(voice), voice_free);
+    g_variant_unref(dict);
+}
+
 static GVariant *collect(Voice *voice)
 {
     GVariantBuilder builder;
@@ -1240,6 +1480,12 @@ static void on_appeared(GDBusConnection *bus, const char *name, const char *owne
     voice->config_sub = g_dbus_connection_signal_subscribe(bus, owner, WAKE_IFACE, "ConfigChanged", WAKE_PATH,
                                                            NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_signal,
                                                            voice_ref(voice), voice_free);
+    voice->candidate_sub = g_dbus_connection_signal_subscribe(bus, owner, WAKE_IFACE, "WakeCandidate", WAKE_PATH,
+                                                              NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_wake_event,
+                                                              voice_ref(voice), voice_free);
+    voice->detected_sub = g_dbus_connection_signal_subscribe(bus, owner, WAKE_IFACE, "WakeDetected", WAKE_PATH,
+                                                             NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_wake_event,
+                                                             voice_ref(voice), voice_free);
     read_all(voice);
 }
 
@@ -1781,7 +2027,19 @@ GtkWidget *build_voice_page(void)
     gtk_widget_set_margin_end(box, 24);
     gtk_widget_set_margin_top(box, 20);
     gtk_widget_set_margin_bottom(box, 24);
-    gtk_box_append(GTK_BOX(box), voice_label(_("Voice"), true));
+    {
+        GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+        GtkWidget *title = voice_label(_("Voice"), true);
+        gtk_widget_set_hexpand(title, true);
+        voice->wake_badge = GTK_LABEL(gtk_label_new(""));
+        gtk_label_set_xalign(voice->wake_badge, 1.0f);
+        gtk_widget_set_valign(GTK_WIDGET(voice->wake_badge), GTK_ALIGN_CENTER);
+        gtk_widget_add_css_class(GTK_WIDGET(voice->wake_badge), "wake-badge");
+        gtk_widget_set_visible(GTK_WIDGET(voice->wake_badge), FALSE);
+        gtk_box_append(GTK_BOX(header), title);
+        gtk_box_append(GTK_BOX(header), GTK_WIDGET(voice->wake_badge));
+        gtk_box_append(GTK_BOX(box), header);
+    }
     gtk_box_append(GTK_BOX(box), voice_row(_("Wake word"), GTK_WIDGET(voice->enabled)));
     {
         GtkWidget *keyword_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
@@ -1803,7 +2061,19 @@ GtkWidget *build_voice_page(void)
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(voice->gate));
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(voice->note));
 
-    gtk_box_append(GTK_BOX(box), voice_label(_("Members"), true));
+    {
+        GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+        GtkWidget *title = voice_label(_("Members"), true);
+        gtk_widget_set_hexpand(title, true);
+        voice->speaker_badge = GTK_LABEL(gtk_label_new(""));
+        gtk_label_set_xalign(voice->speaker_badge, 1.0f);
+        gtk_widget_set_valign(GTK_WIDGET(voice->speaker_badge), GTK_ALIGN_CENTER);
+        gtk_widget_add_css_class(GTK_WIDGET(voice->speaker_badge), "wake-badge");
+        gtk_widget_set_visible(GTK_WIDGET(voice->speaker_badge), FALSE);
+        gtk_box_append(GTK_BOX(header), title);
+        gtk_box_append(GTK_BOX(header), GTK_WIDGET(voice->speaker_badge));
+        gtk_box_append(GTK_BOX(box), header);
+    }
     voice->member = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
     voice->member_name = GTK_ENTRY(gtk_entry_new());
     voice->member_id = GTK_ENTRY(gtk_entry_new());

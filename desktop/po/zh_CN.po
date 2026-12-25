@@ -619,6 +619,41 @@ msgstr "唤醒词名称不可用"
 msgid "Incompatible voiceprints were set aside. Enroll family voices again."
 msgstr "已隔离不兼容的声纹数据。请重新录入家人声纹。"
 
+#: src/thinksmart-settings.c
+msgid "Language"
+msgstr "语言"
+
+#: src/thinksmart-settings.c
+msgid "Could not save language setting."
+msgstr "无法保存语言设置。"
+
+#: src/settings-voice.c
+#, c-format
+msgid "Detected: %s (%s)"
+msgstr "已检测到：%s（%s）"
+
+#: src/settings-voice.c
+msgid "Checking voiceprint…"
+msgstr "声纹识别中…"
+
+#: src/settings-voice.c
+#, c-format
+msgid "Identified: %s (%.2f)"
+msgstr "已识别：%s（%.2f）"
+
+#: src/settings-voice.c
+#, c-format
+msgid "Identified: %s"
+msgstr "已识别：%s"
+
+#: src/settings-voice.c
+msgid "Voiceprint not recognized"
+msgstr "未识别出声纹"
+
+#: src/settings-voice.c
+msgid "Voiceprint ambiguous"
+msgstr "声纹无法区分"
+
 #: src/settings-voice.c
 msgid "Only enrolled family members can wake it. Allow guests first or enroll a family member."
 msgstr "只有已录入的家人才能唤醒。请先允许访客，或录入一位家人。"

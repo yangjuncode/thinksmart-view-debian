@@ -28,11 +28,15 @@
 #define SYSTEMCTL "/usr/bin/systemctl"
 #define USBSETUP_SERVICE "thinksmart-usbsetup.service"
 #define USBSETUP_URL "http://172.16.42.1:8080"
+#ifndef LANGUAGE_PATH
+#define LANGUAGE_PATH "/etc/thinksmart/language"
+#endif
 
 typedef struct {
     GtkWindow *window;
     GtkWindow *connect_dialog;
     GtkLabel *status_label;
+    GtkDropDown *language_dropdown;
     GtkDropDown *timeout_dropdown;
     GtkDropDown *blank_mode_dropdown;
     GtkDropDown *up_action_dropdown;
@@ -123,6 +127,99 @@ typedef struct {
 static void wifi_start_scan(SettingsApp *app);
 static void wifi_scan_list(SettingsApp *app);
 static void settings_free(void *data);
+static void show_page(GtkApplication *gtk_app, const char *page);
+
+static const char *language_file_path(void)
+{
+    const char *env = g_getenv("THINKSMART_LANG_FILE");
+    return env && *env ? env : LANGUAGE_PATH;
+}
+
+static bool is_chinese_lang(const char *lang)
+{
+    return lang && g_str_has_prefix(lang, "zh");
+}
+
+static char *read_saved_language(void)
+{
+    char *contents = NULL;
+    if (!g_file_get_contents(language_file_path(), &contents, NULL, NULL) || !contents)
+        return NULL;
+    g_strstrip(contents);
+    if (!strcmp(contents, "zh_CN") || !strcmp(contents, "en_US"))
+        return contents;
+    g_free(contents);
+    return NULL;
+}
+
+static bool write_saved_language(const char *lang)
+{
+    const char *path = language_file_path();
+    g_autofree char *dir = g_path_get_dirname(path);
+    g_autofree char *text = g_strdup_printf("%s\n", lang);
+    if (dir && *dir)
+        g_mkdir_with_parents(dir, 0755);
+    return g_file_set_contents(path, text, -1, NULL);
+}
+
+static void apply_language_env(const char *lang)
+{
+    if (is_chinese_lang(lang)) {
+        settings_i18n_set_zh(true);
+        if (!setlocale(LC_MESSAGES, "zh_CN.UTF-8")) {
+            const char *cur = setlocale(LC_MESSAGES, NULL);
+            if (!g_strcmp0(cur, "C") || !g_strcmp0(cur, "POSIX"))
+                setlocale(LC_MESSAGES, "C.UTF-8");
+        }
+        g_setenv("LANGUAGE", "zh_CN", TRUE);
+    } else {
+        settings_i18n_set_zh(false);
+        if (!setlocale(LC_MESSAGES, "en_US.UTF-8"))
+            setlocale(LC_MESSAGES, "C.UTF-8");
+        g_setenv("LANGUAGE", "en_US", TRUE);
+    }
+#ifdef __GLIBC__
+    extern int _nl_msg_cat_cntr;
+    ++_nl_msg_cat_cntr;
+#endif
+    textdomain("thinksmart-settings");
+}
+
+static bool current_language_is_zh(void)
+{
+    return settings_i18n_is_zh();
+}
+
+static gboolean rebuild_window_idle(gpointer data)
+{
+    GtkApplication *gtk_app = GTK_APPLICATION(data);
+    SettingsApp *app = g_object_get_data(G_OBJECT(gtk_app), "settings");
+    if (app && app->window)
+        gtk_window_destroy(app->window);
+    show_page(gtk_app, "display");
+    g_application_release(G_APPLICATION(gtk_app));
+    g_object_unref(gtk_app);
+    return G_SOURCE_REMOVE;
+}
+
+static void language_changed(GtkDropDown *dropdown, GParamSpec *pspec, void *data)
+{
+    (void)pspec;
+    SettingsApp *app = data;
+    const char *lang;
+    if (app->loading)
+        return;
+    lang = gtk_drop_down_get_selected(dropdown) == 1 ? "zh_CN" : "en_US";
+    if (is_chinese_lang(lang) == current_language_is_zh())
+        return;
+    if (!write_saved_language(lang)) {
+        gtk_label_set_text(app->status_label, _("Could not save language setting."));
+        return;
+    }
+    apply_language_env(lang);
+    g_application_hold(app->gapp);
+    g_idle_add(rebuild_window_idle, g_object_ref(app->gapp));
+}
 
 static bool read_screen_value(const char *key, char *buffer, size_t size)
 {
@@ -731,6 +828,13 @@ static GtkWidget *build_display_page(SettingsApp *app)
 
     gtk_box_append(GTK_BOX(box), label_widget(_("Display"), true));
 
+    {
+        char *labels[] = { "English", "简体中文" };
+        app->language_dropdown = GTK_DROP_DOWN(string_dropdown(labels, G_N_ELEMENTS(labels)));
+        gtk_box_append(GTK_BOX(box), row_box(_("Language"), GTK_WIDGET(app->language_dropdown)));
+        g_signal_connect(app->language_dropdown, "notify::selected", G_CALLBACK(language_changed), app);
+    }
+
     app->brightness_scale = GTK_SCALE(gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 1, 100, 1));
     gtk_scale_set_draw_value(app->brightness_scale, true);
     gtk_widget_set_hexpand(GTK_WIDGET(app->brightness_scale), true);
@@ -801,6 +905,7 @@ static void load_display_settings(SettingsApp *app)
 {
     char buffer[256];
     app->loading = true;
+    gtk_drop_down_set_selected(app->language_dropdown, current_language_is_zh() ? 1 : 0);
     gtk_range_set_value(GTK_RANGE(app->brightness_scale), read_screen_int("brightness_percent", 75));
     int timeout = read_screen_int("idle_timeout_ms", 120000);
     int selection = index_for_int(timeout_values, G_N_ELEMENTS(timeout_values), timeout);
@@ -1421,7 +1526,11 @@ static void load_css(void)
         "button, entry, dropdown, spinbutton { min-height: 48px; }"
         "scale slider { min-width: 34px; min-height: 34px; }"
         "list row { min-height: 58px; }"
-        "switch { min-width: 74px; min-height: 40px; }";
+        "switch { min-width: 74px; min-height: 40px; }"
+        ".wake-badge { padding: 4px 12px; border-radius: 999px; font-weight: 600; font-size: 15px; }"
+        ".wake-badge-ok { background: rgba(46, 194, 126, 0.22); color: #26a269; }"
+        ".wake-badge-warn { background: rgba(245, 194, 17, 0.22); color: #cd9309; }"
+        ".wake-badge-pending { background: rgba(128, 128, 128, 0.20); }";
     GtkCssProvider *provider = gtk_css_provider_new();
     gtk_css_provider_load_from_string(provider, css);
     gtk_style_context_add_provider_for_display(gdk_display_get_default(),
@@ -1541,14 +1650,24 @@ int main(int argc, char **argv)
     GtkApplication *app;
     int status;
     setlocale(LC_ALL, "");
-    // Match the mobile Shell on minimal images with no translated system locale.
-    if (!g_getenv("LANGUAGE") && !g_getenv("LC_MESSAGES") && !g_getenv("LC_ALL") &&
-        !g_strcmp0(setlocale(LC_MESSAGES, NULL), "C.UTF-8") &&
-        g_file_test("/usr/local/bin/thinksmart-shell", G_FILE_TEST_IS_EXECUTABLE))
-        g_setenv("LANGUAGE", "zh_CN", FALSE);
-    bindtextdomain("thinksmart-settings", "/usr/local/share/locale");
+    const char *locale_dir = bindtextdomain("thinksmart-settings", "/usr/local/share/locale");
+    settings_i18n_set_locale_dir(locale_dir);
     bind_textdomain_codeset("thinksmart-settings", "UTF-8");
     textdomain("thinksmart-settings");
+    if (!g_getenv("LANGUAGE") && !g_getenv("LC_MESSAGES") && !g_getenv("LC_ALL")) {
+        g_autofree char *saved = read_saved_language();
+        if (saved)
+            apply_language_env(saved);
+        else if (g_file_test("/usr/local/bin/thinksmart-shell", G_FILE_TEST_IS_EXECUTABLE))
+            apply_language_env("zh_CN");
+        else
+            apply_language_env("en_US");
+    } else {
+        const char *env_lang = g_getenv("LANGUAGE");
+        bool want_zh = (env_lang && *env_lang) ? is_chinese_lang(env_lang)
+                                               : is_chinese_lang(setlocale(LC_MESSAGES, NULL));
+        apply_language_env(want_zh ? "zh_CN" : "en_US");
+    }
     app = gtk_application_new("org.thinksmart.Settings", G_APPLICATION_HANDLES_COMMAND_LINE);
     g_application_add_main_option(G_APPLICATION(app), "wifi", 0, 0, G_OPTION_ARG_NONE, "Wi-Fi", NULL);
     g_application_add_main_option(G_APPLICATION(app), "usb", 0, 0, G_OPTION_ARG_NONE, "USB", NULL);
