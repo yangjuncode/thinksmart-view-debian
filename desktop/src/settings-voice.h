@@ -11,4 +11,3 @@ bool settings_i18n_is_zh(void);
 #endif
 #define _(s) settings_translate(s)
 GtkWidget *build_voice_page(void);
-gboolean voice_import_file(GtkWidget *page, GFile *file);

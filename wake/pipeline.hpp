@@ -9,6 +9,7 @@
 
 #include "boundary.hpp"
 #include "config.hpp"
+#include "debug_recorder.hpp"
 #include "energy_gate.hpp"
 #include "kws_engine.hpp"
 #include "pcm.hpp"
@@ -21,6 +22,7 @@ struct WakeCandidate {
     std::string eventId;
     std::string keyword;
     double keywordScore = 0.0;
+    bool hasKeywordScore = false;
     int64_t timestampMs = 0;
     bool hasKeywordEnd = false;
     SampleIndex keywordEndSample = 0;
@@ -31,6 +33,7 @@ struct WakeDetected {
     std::string eventId;
     std::string keyword;
     double keywordScore = 0.0;
+    bool hasKeywordScore = false;
     int64_t timestampMs = 0;
     bool hasKeywordEnd = false;
     SampleIndex keywordEndSample = 0;
@@ -79,6 +82,7 @@ public:
         std::function<void(const WakeDetected &)> onDetected;
         std::function<bool(const SpeakerJob &)> onJob;
         std::function<void(const std::string &)> onRejected;
+        std::function<void(DebugSegment &&)> onDebugSegment;
     };
 
     Pipeline(std::shared_ptr<KeywordSpotter> spotter, Callbacks callbacks, Config config = {});
@@ -111,9 +115,13 @@ public:
     static constexpr int64_t kBoundaryWaitMs = 120;
 
 private:
+    static constexpr size_t kMaxDebugSamples = static_cast<size_t>(kSampleRate) * 60;
+
     void resetState(uint64_t generation);
+    void drainSpotter();
     void handleHit(const KeywordHit &hit);
     void flushDeferred();
+    void flushDebug();
     void announce(const WakeCandidate &candidate);
     void resolve(const WakeCandidate &candidate, const std::string &status, const MatchResult *match = nullptr);
     void dispatch(SpeakerJob &job);
@@ -142,6 +150,10 @@ private:
     bool haveFed_ = false;
     SampleIndex lastFed_ = 0;
     bool enrolling_ = false;
+    PcmBuffer debugPcm_;
+    bool debugHit_ = false;
+    double debugPeak_ = 0.0;
+    bool debugHasPeak_ = false;
 };
 
 }  // namespace wake

@@ -12,7 +12,7 @@ struct Package {
     bool speaker = false;
     double threshold = 0.65;
     int64_t confirmMs = 40;
-    int64_t dedupMs = 2000;
+    int64_t dedupMs = 1200;
     std::string kwsSha;
     std::string speakerSha;
 };

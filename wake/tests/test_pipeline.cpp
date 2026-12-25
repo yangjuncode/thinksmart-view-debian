@@ -944,10 +944,10 @@ void testOffset() {
 
 void testConfig() {
     wake::Config config = wake::parseConfig(
-        "{\"enabled\": true, \"vad_mode\": \"off\", \"dedup_ms\": 1500, \"threshold\": 0.7}");
+        "{\"enabled\": true, \"vad_mode\": \"off\", \"dedup_ms\": 1500, \"sherpa_keywords_threshold\": 0.35}");
     CHECK(config.enabled);
     CHECK_EQ(config.dedupMs, static_cast<int64_t>(1500));
-    CHECK(std::fabs(config.threshold - 0.7) < 1e-9);
+    CHECK(std::fabs(config.sherpaKeywordsThreshold - 0.35) < 1e-9);
 
     bool threw = false;
     try {
@@ -959,7 +959,7 @@ void testConfig() {
 
     threw = false;
     try {
-        wake::parseConfig("{\"threshold\": 1.5}");
+        wake::parseConfig("{\"sherpa_keywords_threshold\": 1.5}");
     } catch (const std::exception &) {
         threw = true;
     }
@@ -1472,6 +1472,54 @@ void testSpeakerStore() {
     }
 }
 
+void testDebugRecorder() {
+    const std::string dir = tmpdir("wake-debug-XXXXXX");
+    {
+        wake::DebugRecorder rec(dir, 12000);  // Tight cap to verify FIFO pruning while keeping last 2 clips
+        wake::PcmBuffer pcm(16000, 0);
+        for (size_t i = 0; i < pcm.size(); ++i) {
+            pcm[i] = static_cast<wake::Sample>(8000.0 * std::sin(2.0 * 3.14159265 * 440.0 * i / 16000.0));
+        }
+        for (int n = 0; n < 5; ++n) {
+            wake::DebugSegment seg;
+            seg.pcm = pcm;
+            seg.hit = (n == 3 || n == 4);
+            seg.peakScore = (n == 4) ? 0.88 : 0.0;
+            seg.hasPeakScore = (n == 4);
+            rec.enqueue(std::move(seg));
+        }
+        rec.stop();
+    }
+    namespace fs = std::filesystem;
+    std::vector<std::string> names;
+    uint64_t total = 0;
+    for (const auto &entry : fs::directory_iterator(dir)) {
+        if (!entry.is_regular_file()) continue;
+        names.push_back(entry.path().filename().string());
+        total += entry.file_size();
+    }
+    CHECK(!names.empty());
+    CHECK(total <= 12000);
+    bool sawWake = false;
+    bool sawNoScore = false;
+    bool sawOpus = false;
+    for (const auto &name : names) {
+        if (name.find("_wake_0.88.opus") != std::string::npos) {
+            sawWake = true;
+            sawOpus = true;
+            gchar *bytes = nullptr;
+            gsize len = 0;
+            CHECK(g_file_get_contents((dir + "/" + name).c_str(), &bytes, &len, nullptr));
+            CHECK(bytes && len > 32 && std::memcmp(bytes, "OggS", 4) == 0);
+            g_free(bytes);
+        }
+        if (name.find("_wake_noscore.opus") != std::string::npos) {
+            sawNoScore = true;
+        }
+    }
+    CHECK(sawWake && sawNoScore && sawOpus);
+}
+
 }  // namespace
 
 int main() {
@@ -1496,6 +1544,7 @@ int main() {
     testComplete();
     testConfig();
     testSpeakerStore();
+    testDebugRecorder();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;

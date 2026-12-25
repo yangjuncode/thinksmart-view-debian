@@ -285,7 +285,7 @@ case "${SHARED_PLAYBACK:-0}" in
 esac
 VOICE_PACKAGES="pipewire pipewire-bin pipewire-alsa wireplumber libpipewire-0.3-modules libspa-0.2-modules
   libwebrtc-audio-processing-1-3 dbus-user-session"
-[ "$VOICE_WAKE" = 0 ] || VOICE_PACKAGES="$VOICE_PACKAGES libjson-c5 libstdc++6"
+[ "$VOICE_WAKE" = 0 ] || VOICE_PACKAGES="$VOICE_PACKAGES libjson-c5 libstdc++6 libopus0"
 [ "$VOICE_TTS" = 0 ] || VOICE_PACKAGES="$VOICE_PACKAGES libjson-c5 libstdc++6 libglib2.0-0t64"
 if [ "$VOICE_AEC" = 1 ]; then
     [ "$Q6ASM" = 1 ] || { echo "VOICE_AEC=1 needs the rebuilt q6asm and q6asm-dai pair (driver/q6asm)" >&2; exit 1; }
@@ -514,6 +514,7 @@ fi
 if [ "$VOICE_WAKE" = 1 ]; then
     install_template "$REPO/image/wake-rootfs"
     bash "$REPO/image/wake-image.sh" install "$P" "$WAKE_MODEL_VERSION" "$R" || exit 1
+    in_chroot ldconfig
     got=$(in_chroot /usr/local/bin/thinksmart-wakeword --verify-package \
         "/usr/local/share/thinksmart/wakeword/$WAKE_MODEL_VERSION")
     [ "$got" = "$WAKE_MODEL_VERSION" ] ||

@@ -16,7 +16,8 @@ using namespace wake;
 constexpr int kTimeoutMs = 5000;
 constexpr char kUsage[] =
     "Usage: thinksmart-wakectl status|config|capabilities|reload|enable|disable|set key=value...|monitor|"
-    "speakers list|speakers delete ID|enroll ID NAME [--keyword xiaohong] [--samples 6] [--append]|import FILE\n";
+    "speakers list|speakers delete ID|enroll ID NAME [--keyword xiaohong] [--samples 6] [--append]|"
+    "keywords list|keywords save ID|- LABEL [TOKENS]|keywords delete ID\n";
 
 void printValue(GVariant *args) {
     auto *value = g_variant_get_child_value(args, 0);
@@ -326,41 +327,38 @@ int runSpeakers(int argc, char **argv) {
 }
 }
 
-int runImport(int argc, char **argv) {
-    if (argc != 3 || !argv[2][0]) {
+int runKeywords(int argc, char **argv) {
+    if (argc < 3) {
         fputs(kUsage, stderr);
         return 2;
     }
-    const int fd = open(argv[2], O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    struct stat st{};
-    if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 231382) {
-        if (fd >= 0) close(fd);
-        fputs("import needs a readable keyword package\n", stderr);
-        return 2;
-    }
-    std::vector<uint8_t> bytes(static_cast<size_t>(st.st_size));
-    size_t used = 0;
-    while (used < bytes.size()) {
-        const auto n = read(fd, bytes.data() + used, bytes.size() - used);
-        if (n <= 0) break;
-        used += static_cast<size_t>(n);
-    }
-    uint8_t extra;
-    const bool complete = used == bytes.size() && read(fd, &extra, 1) == 0;
-    close(fd);
-    if (!complete) {
-        fputs("import needs a readable keyword package\n", stderr);
+    const bool list = !std::strcmp(argv[2], "list");
+    const bool save = !std::strcmp(argv[2], "save");
+    const bool remove = !std::strcmp(argv[2], "delete");
+    if ((list && argc != 3) || (save && (argc < 5 || argc > 6)) || (remove && (argc != 4 || !argv[3][0])) ||
+        (!list && !save && !remove)) {
+        fputs(kUsage, stderr);
         return 2;
     }
     GError *error = nullptr;
-    auto *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
     if (!bus) {
         if (error) printError(error);
         return 1;
     }
-    GVariant *reply = callWake(bus, "ImportKeyword", g_variant_new("(@ay)", g_variant_new_fixed_array(
-        G_VARIANT_TYPE_BYTE, bytes.data(), bytes.size(), 1)),
-        G_VARIANT_TYPE("(a{sv})"), &error);
+    GVariant *reply = nullptr;
+    if (list) {
+        reply = callWake(bus, "ListKeywords", nullptr, G_VARIANT_TYPE("(aa{sv})"), &error);
+    } else if (save) {
+        const char *id = !std::strcmp(argv[3], "-") ? "" : argv[3];
+        const char *label = argv[4];
+        const char *tokens = argc == 6 ? argv[5] : "";
+        reply = callWake(bus, "SaveKeyword", g_variant_new("(sss)", id, label, tokens),
+                         G_VARIANT_TYPE("(a{sv})"), &error);
+    } else {
+        reply = callWake(bus, "DeleteKeyword", g_variant_new("(s)", argv[3]),
+                         G_VARIANT_TYPE("(b)"), &error);
+    }
     g_object_unref(bus);
     if (!reply) {
         if (error) printError(error);
@@ -373,7 +371,7 @@ int runImport(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     const char *command = argc >= 2 ? argv[1] : "";
-    if (!std::strcmp(command, "import")) return runImport(argc, argv);
+    if (!std::strcmp(command, "keywords")) return runKeywords(argc, argv);
     if (!std::strcmp(command, "enroll")) return runEnroll(argc, argv);
     if (!std::strcmp(command, "speakers")) return runSpeakers(argc, argv);
     const char *method = nullptr;

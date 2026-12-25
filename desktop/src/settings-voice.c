@@ -133,14 +133,22 @@ char *settings_translate(const char *msgid)
 #define WAKE_PATH "/org/thinksmart/Wake1"
 #define WAKE_IFACE "org.thinksmart.Wake1"
 #define WAKE_TIMEOUT 5000
-#define WAKE_IMPORT_LIMIT 231382
 
 typedef struct {
     char *key;
     char type;
     double base;
     GtkSpinButton *spin;
+    GtkWidget *row_widget;
 } AdvRow;
+
+typedef struct {
+    char *id;
+    char *label;
+    char *tokens;
+} KwItem;
+
+typedef struct KwDialog KwDialog;
 
 typedef struct {
     char *id;
@@ -153,8 +161,13 @@ typedef struct {
     int refs;
     GWeakRef page;
     GtkSwitch *enabled;
+    GtkSwitch *sound;
+    GtkSwitch *debug;
     GtkDropDown *keyword;
-    GtkSpinButton *threshold;
+    GtkButton *manage_keywords;
+    KwDialog *kw_dialog;
+    GtkSpinButton *sherpa_threshold;
+    GtkSpinButton *sherpa_score;
     GtkSwitch *speaker;
     GtkSwitch *guest;
     GtkSwitch *preload;
@@ -185,9 +198,6 @@ typedef struct {
     bool enroll_busy;
     bool members_listed;
     char *enroll_reason;
-    GtkButton *import;
-    GtkLabel *import_note;
-    GtkButton *apply;
     GtkButton *restore;
     GPtrArray *rows;
     GCancellable *cancel;
@@ -197,6 +207,7 @@ typedef struct {
     guint candidate_sub;
     guint detected_sub;
     guint wake_badge_timer;
+    guint apply_timer;
     guint gen;
     char *owner;
     char *last_error;
@@ -207,7 +218,6 @@ typedef struct {
     char **keywords;
     char **label_keys;
     char **label_values;
-    bool can_import;
     bool loaded;
     bool enabled_on;
     bool speaker_ok;
@@ -216,6 +226,8 @@ typedef struct {
     bool listening;
     bool busy;
     bool apply_pending;
+    bool syncing;
+    bool dirty;
     uint64_t speakers;
 } Voice;
 
@@ -225,18 +237,12 @@ typedef struct {
     int stage;
 } Read;
 
-typedef struct {
-    Voice *voice;
-    guint gen;
-    char *path;
-} Import;
-
 static void voice_unref(Voice *voice);
 static void sensitivity(Voice *voice);
 static void refresh_state(Voice *voice);
 static void read_all(Voice *voice);
-static void import_start(Voice *voice);
-static void import_pick(GObject *source, GAsyncResult *result, gpointer data);
+static void kw_dialog_open(Voice *voice);
+static void kw_dialog_close(Voice *voice);
 static void members_request(Voice *voice);
 static Member *selected_member(Voice *voice);
 static bool keyword_templated(Voice *voice, const Member *member, const char *keyword);
@@ -253,6 +259,10 @@ static void on_appeared(GDBusConnection *bus, const char *name, const char *owne
 static void on_vanished(GDBusConnection *bus, const char *name, gpointer data);
 static void voice_mapped(GtkWidget *widget, gpointer data);
 static void voice_unmapped(GtkWidget *widget, gpointer data);
+static void clear_apply_timer(Voice *voice);
+static void send_apply(Voice *voice);
+static void schedule_apply(Voice *voice, guint delay_ms);
+static void spin_changed(GtkSpinButton *spin, gpointer data);
 
 static Voice *voice_ref(Voice *voice)
 {
@@ -276,6 +286,7 @@ static void voice_unref(Voice *voice)
 {
     if (--voice->refs > 0)
         return;
+    clear_apply_timer(voice);
     if (voice->watcher) {
         g_bus_unwatch_name(voice->watcher);
         voice->watcher = 0;
@@ -488,21 +499,22 @@ static void sensitivity(Voice *voice)
     bool ready = voice->loaded && !voice->busy;
     bool on = ready && gtk_switch_get_active(voice->speaker);
     gtk_widget_set_sensitive(GTK_WIDGET(voice->enabled), ready);
-    gtk_widget_set_sensitive(GTK_WIDGET(voice->keyword), ready);
-    gtk_widget_set_sensitive(GTK_WIDGET(voice->threshold), ready);
+    gtk_widget_set_sensitive(GTK_WIDGET(voice->sound), ready);
+    gtk_widget_set_sensitive(GTK_WIDGET(voice->debug), ready);
+    gtk_widget_set_sensitive(GTK_WIDGET(voice->keyword), ready && !voice->enroll_started);
+    if (voice->manage_keywords)
+        gtk_widget_set_sensitive(GTK_WIDGET(voice->manage_keywords), ready && !voice->enroll_started && !voice->enroll_busy);
+    if (voice->sherpa_threshold)
+        gtk_widget_set_sensitive(GTK_WIDGET(voice->sherpa_threshold), ready);
+    if (voice->sherpa_score)
+        gtk_widget_set_sensitive(GTK_WIDGET(voice->sherpa_score), ready);
     gtk_widget_set_sensitive(GTK_WIDGET(voice->speaker), ready && (voice->speaker_ok || on));
     gtk_widget_set_sensitive(GTK_WIDGET(voice->preload), ready && (voice->speaker_ok || gtk_switch_get_active(voice->preload)));
     gtk_widget_set_sensitive(GTK_WIDGET(voice->guest),
                              on && voice->speaker_ok && (lookup_bool(voice->current, "reject_unknown_wake", FALSE) ||
                                                          template_count(voice, chosen_keyword(voice)) > 0));
     gtk_widget_set_sensitive(GTK_WIDGET(voice->expander), ready);
-    gtk_widget_set_sensitive(GTK_WIDGET(voice->apply), ready && !voice->enroll_started);
-    if (voice->import) {
-        gtk_widget_set_visible(GTK_WIDGET(voice->import), voice->loaded && voice->can_import);
-        gtk_widget_set_sensitive(GTK_WIDGET(voice->import),
-                                 ready && voice->can_import && !voice->enroll_started && !voice->enroll_busy);
-    }
-    gtk_widget_set_sensitive(GTK_WIDGET(voice->restore), ready);
+    gtk_widget_set_sensitive(GTK_WIDGET(voice->restore), ready && !voice->enroll_started);
     for (guint i = 0; voice->rows && i < voice->rows->len; i++) {
         AdvRow *row = g_ptr_array_index(voice->rows, i);
         gtk_widget_set_sensitive(GTK_WIDGET(row->spin), ready);
@@ -567,7 +579,9 @@ static void clear_widgets(Voice *voice)
     voice->listening = FALSE;
     voice->speakers = 0;
     voice->busy = FALSE;
+    voice->dirty = FALSE;
     voice->members_listed = FALSE;
+    clear_apply_timer(voice);
     clear_wake_badge_timer(voice);
     badge_set(voice->wake_badge, "", NULL);
     badge_set(voice->speaker_badge, "", NULL);
@@ -585,6 +599,9 @@ static void cancel_reads(Voice *voice)
 
 static void detach(Voice *voice)
 {
+    kw_dialog_close(voice);
+    clear_apply_timer(voice);
+    voice->dirty = FALSE;
     clear_wake_badge_timer(voice);
     enroll_cancel_if_needed(voice);
     cancel_reads(voice);
@@ -640,10 +657,11 @@ static const char *parameter_label(const char *key)
 
 static bool shown_elsewhere(const char *key, const char *type)
 {
-    return !strcmp(key, "enabled") || !strcmp(key, "keyword") || !strcmp(key, "vad_mode") ||
+    return !strcmp(key, "enabled") || !strcmp(key, "wake_sound") ||
+           !strcmp(key, "debug_wake") || !strcmp(key, "keyword") || !strcmp(key, "vad_mode") ||
            !strcmp(key, "speaker_mode") || !strcmp(key, "reject_unknown_wake") ||
-           !strcmp(key, "speaker_preload") || !strcmp(key, "threshold") ||
-           !strcmp(type, "s") || !strcmp(type, "b");
+           !strcmp(key, "speaker_preload") || !strcmp(key, "sherpa_keywords_score") ||
+           !strcmp(key, "sherpa_keywords_threshold") || !strcmp(type, "s") || !strcmp(type, "b");
 }
 
 static void populate_advanced(Voice *voice)
@@ -687,7 +705,9 @@ static void populate_advanced(Voice *voice)
         row->spin = GTK_SPIN_BUTTON(gtk_spin_button_new_with_range(min, max, step));
         gtk_spin_button_set_digits(row->spin, row->type == 'x' ? 0 : 2);
         gtk_spin_button_set_value(row->spin, row->base);
-        gtk_box_append(voice->advanced, voice_row(parameter_label(row->key), GTK_WIDGET(row->spin)));
+        g_signal_connect(row->spin, "value-changed", G_CALLBACK(spin_changed), voice);
+        row->row_widget = voice_row(parameter_label(row->key), GTK_WIDGET(row->spin));
+        gtk_box_append(voice->advanced, row->row_widget);
         g_ptr_array_add(voice->rows, row);
     }
 }
@@ -736,18 +756,39 @@ static void populate_keywords(Voice *voice)
 static void snapshot(Voice *voice)
 {
     bool reject;
-    double step = range_of(voice, "threshold", "Step", 0.01);
+    double s_thresh_step = range_of(voice, "sherpa_keywords_threshold", "Step", 0.01);
+    double s_score_step = range_of(voice, "sherpa_keywords_score", "Step", 0.1);
+    voice->syncing = TRUE;
     gtk_switch_set_active(voice->enabled, lookup_bool(voice->current, "enabled", FALSE));
-    gtk_spin_button_set_increments(voice->threshold, step, 10 * step);
+    gtk_switch_set_active(voice->sound, lookup_bool(voice->current, "wake_sound", FALSE));
+    gtk_switch_set_active(voice->debug, lookup_bool(voice->current, "debug_wake", FALSE));
     populate_keywords(voice);
-    gtk_spin_button_set_range(voice->threshold, range_of(voice, "threshold", "Min", 0.1),
-                             range_of(voice, "threshold", "Max", 0.99));
-    gtk_spin_button_set_value(voice->threshold, lookup_number(voice->current, "threshold", 'd'));
+    if (voice->sherpa_threshold) {
+        double val = lookup_number(voice->current, "sherpa_keywords_threshold", 'd');
+        if (!(val > 0.0))
+            val = 0.20;
+        gtk_spin_button_set_increments(voice->sherpa_threshold, s_thresh_step, 10 * s_thresh_step);
+        gtk_spin_button_set_range(voice->sherpa_threshold,
+                                 range_of(voice, "sherpa_keywords_threshold", "Min", 0.05),
+                                 range_of(voice, "sherpa_keywords_threshold", "Max", 0.99));
+        gtk_spin_button_set_value(voice->sherpa_threshold, val);
+    }
+    if (voice->sherpa_score) {
+        double val = lookup_number(voice->current, "sherpa_keywords_score", 'd');
+        if (!(val > 0.0))
+            val = 2.0;
+        gtk_spin_button_set_increments(voice->sherpa_score, s_score_step, 5 * s_score_step);
+        gtk_spin_button_set_range(voice->sherpa_score,
+                                 range_of(voice, "sherpa_keywords_score", "Min", 0.1),
+                                 range_of(voice, "sherpa_keywords_score", "Max", 5.0));
+        gtk_spin_button_set_value(voice->sherpa_score, val);
+    }
     reject = lookup_bool(voice->current, "reject_unknown_wake", FALSE);
     gtk_switch_set_active(voice->speaker, !strcmp(lookup_text(voice->current, "speaker_mode"), "on"));
     gtk_switch_set_active(voice->guest, !reject);
     gtk_switch_set_active(voice->preload, lookup_bool(voice->current, "speaker_preload", TRUE));
     populate_advanced(voice);
+    voice->syncing = FALSE;
     sensitivity(voice);
     refresh_state(voice);
 }
@@ -814,8 +855,7 @@ static void read_done(GObject *source, GAsyncResult *result, gpointer data)
             }
             g_variant_unref(labels);
         }
-        voice->can_import = lookup_bool(dict, "CanImportKeyword", FALSE);
-        voice->calibrated = lookup_bool(dict, "Calibrated", FALSE);
+        voice->calibrated = lookup_bool(dict, "Calibrated", TRUE);
         voice->speaker_ok = lookup_bool(dict, "SpeakerAvailable", FALSE);
         g_variant_unref(dict);
         op->stage = 1;
@@ -844,300 +884,425 @@ static void read_done(GObject *source, GAsyncResult *result, gpointer data)
     g_free(op);
 }
 
-static void import_free(gpointer data)
+struct KwDialog {
+    Voice *voice;
+    GtkWindow *window;
+    GtkListBox *list;
+    GtkEntry *label_entry;
+    GtkEntry *tokens_entry;
+    GtkLabel *status;
+    GtkButton *btn_new;
+    GtkButton *btn_save;
+    GtkButton *btn_delete;
+    GPtrArray *items;
+    char *editing_id;
+    char *select_id;
+    bool busy;
+};
+
+static void kw_item_free(gpointer data)
 {
-    Import *op = data;
-    voice_free(op->voice);
-    g_free(op->path);
-    g_free(op);
+    KwItem *item = data;
+    g_free(item->id);
+    g_free(item->label);
+    g_free(item->tokens);
+    g_free(item);
 }
 
-static void import_message(Voice *voice, const char *text, bool error)
+static void kw_dialog_status(KwDialog *dlg, const char *text, bool error)
 {
-    if (!voice->import_note)
+    if (!dlg || !dlg->status)
         return;
-    gtk_label_set_text(voice->import_note, text && *text ? text : "");
-    gtk_widget_set_visible(GTK_WIDGET(voice->import_note), text && *text);
+    gtk_label_set_text(dlg->status, text && *text ? text : "");
     if (error)
-        gtk_widget_add_css_class(GTK_WIDGET(voice->import_note), "error");
+        gtk_widget_add_css_class(GTK_WIDGET(dlg->status), "error");
     else
-        gtk_widget_remove_css_class(GTK_WIDGET(voice->import_note), "error");
+        gtk_widget_remove_css_class(GTK_WIDGET(dlg->status), "error");
 }
 
-static void import_show(Voice *voice, const char *keyword, const char *label, const GError *error)
+static void kw_dialog_update_buttons(KwDialog *dlg)
 {
-    if (error) {
-        import_message(voice, error->message && *error->message ? error->message
-                                                               : _("Could not import the wake word."), TRUE);
+    if (!dlg)
         return;
-    }
-    if (keyword && *keyword) {
-        bool known = FALSE;
-        for (guint i = 0; voice->keywords && voice->keywords[i]; i++)
-            if (!strcmp(voice->keywords[i], keyword))
-                known = TRUE;
-        if (!known) {
-            const guint count = voice->keywords ? g_strv_length(voice->keywords) : 0;
-            voice->keywords = g_realloc_n(voice->keywords, count + 2, sizeof(char *));
-            voice->keywords[count] = g_strdup(keyword);
-            voice->keywords[count + 1] = NULL;
-            GListModel *model = gtk_drop_down_get_model(voice->keyword);
-            if (model && GTK_IS_STRING_LIST(model))
-                gtk_string_list_append(GTK_STRING_LIST(model), label);
-        }
-    }
-    char *text = g_strdup_printf(_("Imported %s. Select it and press Apply to use it."), label);
-    import_message(voice, text, FALSE);
-    g_free(text);
+    bool can_edit = !dlg->busy;
+    bool has_id = dlg->editing_id && *dlg->editing_id;
+    bool can_delete = can_edit && has_id && dlg->items && dlg->items->len > 1;
+    gtk_widget_set_sensitive(GTK_WIDGET(dlg->btn_new), can_edit);
+    gtk_widget_set_sensitive(GTK_WIDGET(dlg->btn_save), can_edit);
+    gtk_widget_set_sensitive(GTK_WIDGET(dlg->btn_delete), can_delete);
+    gtk_widget_set_sensitive(GTK_WIDGET(dlg->label_entry), can_edit);
+    gtk_widget_set_sensitive(GTK_WIDGET(dlg->tokens_entry), can_edit);
 }
 
-static void import_call_done(GObject *source, GAsyncResult *result, gpointer data)
+static void kw_dialog_select_item(KwDialog *dlg, const KwItem *item)
 {
-    Import *op = data;
+    g_free(dlg->editing_id);
+    dlg->editing_id = item ? g_strdup(item->id) : NULL;
+    gtk_editable_set_text(GTK_EDITABLE(dlg->label_entry), item ? item->label : "");
+    gtk_editable_set_text(GTK_EDITABLE(dlg->tokens_entry), item ? item->tokens : "");
+    kw_dialog_update_buttons(dlg);
+}
+
+static void kw_list_row_selected(GtkListBox *box, GtkListBoxRow *row, gpointer data)
+{
+    KwDialog *dlg = data;
+    (void)box;
+    if (!row || !dlg->items)
+        return;
+    int idx = gtk_list_box_row_get_index(row);
+    if (idx >= 0 && (guint)idx < dlg->items->len) {
+        kw_dialog_select_item(dlg, g_ptr_array_index(dlg->items, (guint)idx));
+        kw_dialog_status(dlg, "", FALSE);
+    }
+}
+
+static void kw_dialog_populate(KwDialog *dlg)
+{
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(GTK_WIDGET(dlg->list))))
+        gtk_list_box_remove(dlg->list, child);
+    const char *want = dlg->select_id && *dlg->select_id ? dlg->select_id : applied_keyword(dlg->voice);
+    GtkListBoxRow *pick = NULL;
+    for (guint i = 0; dlg->items && i < dlg->items->len; i++) {
+        KwItem *item = g_ptr_array_index(dlg->items, i);
+        GtkWidget *row = gtk_list_box_row_new();
+        GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        GtkWidget *lbl = gtk_label_new(item->label);
+        GtkWidget *tok = gtk_label_new(item->tokens);
+        PangoAttrList *attrs = pango_attr_list_new();
+        pango_attr_list_insert(attrs, pango_attr_weight_new(PANGO_WEIGHT_BOLD));
+        gtk_label_set_attributes(GTK_LABEL(lbl), attrs);
+        pango_attr_list_unref(attrs);
+        gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
+        gtk_label_set_xalign(GTK_LABEL(tok), 0.0f);
+        gtk_label_set_ellipsize(GTK_LABEL(tok), PANGO_ELLIPSIZE_END);
+        gtk_widget_add_css_class(tok, "dim-label");
+        gtk_widget_set_margin_start(vbox, 10);
+        gtk_widget_set_margin_end(vbox, 10);
+        gtk_widget_set_margin_top(vbox, 8);
+        gtk_widget_set_margin_bottom(vbox, 8);
+        gtk_box_append(GTK_BOX(vbox), lbl);
+        gtk_box_append(GTK_BOX(vbox), tok);
+        gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), vbox);
+        gtk_list_box_append(dlg->list, row);
+        if (!pick || (want && !strcmp(item->id, want)))
+            pick = GTK_LIST_BOX_ROW(row);
+    }
+    g_clear_pointer(&dlg->select_id, g_free);
+    if (pick)
+        gtk_list_box_select_row(dlg->list, pick);
+    else
+        kw_dialog_select_item(dlg, NULL);
+}
+
+static void kw_list_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+    Read *op = data;
     Voice *voice = op->voice;
     GError *error = NULL;
     GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
-    GObject *page = voice->gen == op->gen ? g_weak_ref_get(&voice->page) : NULL;
+    KwDialog *dlg = (voice->gen == op->gen) ? voice->kw_dialog : NULL;
 
-    if (!page) {
+    if (!dlg) {
         g_clear_pointer(&reply, g_variant_unref);
         g_clear_error(&error);
-        import_free(op);
+        voice_free(voice);
+        g_free(op);
         return;
     }
-    g_object_unref(page);
-    voice->busy = FALSE;
+    dlg->busy = FALSE;
     if (!reply) {
         if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-            import_show(voice, NULL, NULL, error);
+            kw_dialog_status(dlg, error ? error->message : _("Could not load wake words."), TRUE);
         g_clear_error(&error);
-        sensitivity(voice);
-        import_free(op);
+        kw_dialog_update_buttons(dlg);
+        voice_free(voice);
+        g_free(op);
+        return;
+    }
+    g_clear_error(&error);
+    GVariant *list = g_variant_get_child_value(reply, 0);
+    g_ptr_array_set_size(dlg->items, 0);
+    GVariantIter iter;
+    GVariant *entry = NULL;
+    g_variant_iter_init(&iter, list);
+    while (g_variant_iter_next(&iter, "@a{sv}", &entry)) {
+        KwItem *item = g_new0(KwItem, 1);
+        item->id = g_strdup(lookup_text(entry, "Id"));
+        item->label = g_strdup(lookup_text(entry, "Label"));
+        item->tokens = g_strdup(lookup_text(entry, "Tokens"));
+        g_variant_unref(entry);
+        if (*item->id)
+            g_ptr_array_add(dlg->items, item);
+        else
+            kw_item_free(item);
+    }
+    g_variant_unref(list);
+    g_variant_unref(reply);
+    kw_dialog_populate(dlg);
+    kw_dialog_update_buttons(dlg);
+    voice_free(voice);
+    g_free(op);
+}
+
+static void kw_dialog_refresh(KwDialog *dlg)
+{
+    if (!dlg || !dlg->voice->bus || !dlg->voice->owner)
+        return;
+    Read *op = g_new0(Read, 1);
+    op->voice = voice_ref(dlg->voice);
+    op->gen = dlg->voice->gen;
+    dlg->busy = TRUE;
+    kw_dialog_update_buttons(dlg);
+    g_dbus_connection_call(dlg->voice->bus, dlg->voice->owner, WAKE_PATH, WAKE_IFACE, "ListKeywords", NULL,
+                           G_VARIANT_TYPE("(aa{sv})"), G_DBUS_CALL_FLAGS_NONE, WAKE_TIMEOUT,
+                           dlg->voice->cancel, kw_list_done, op);
+}
+
+static void kw_save_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+    Read *op = data;
+    Voice *voice = op->voice;
+    GError *error = NULL;
+    GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
+    KwDialog *dlg = (voice->gen == op->gen) ? voice->kw_dialog : NULL;
+
+    if (!dlg) {
+        g_clear_pointer(&reply, g_variant_unref);
+        g_clear_error(&error);
+        voice_free(voice);
+        g_free(op);
+        return;
+    }
+    dlg->busy = FALSE;
+    if (!reply) {
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            kw_dialog_status(dlg, error ? error->message : _("Could not save the wake word."), TRUE);
+        g_clear_error(&error);
+        kw_dialog_update_buttons(dlg);
+        voice_free(voice);
+        g_free(op);
         return;
     }
     g_clear_error(&error);
     GVariant *dict = g_variant_get_child_value(reply, 0);
-    const char *keyword = NULL, *label = NULL;
-    g_variant_lookup(dict, "Keyword", "&s", &keyword);
-    g_variant_lookup(dict, "Label", "&s", &label);
-    if (keyword && *keyword && usable_label(label)) {
-        import_show(voice, keyword, label, NULL);
-        g_variant_unref(dict);
-        g_variant_unref(reply);
-        sensitivity(voice);
-        import_free(op);
-        return;
-    }
+    g_free(dlg->select_id);
+    dlg->select_id = g_strdup(lookup_text(dict, "Id"));
     g_variant_unref(dict);
     g_variant_unref(reply);
-    GError *malformed = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                                            _("Could not import the wake word."));
-    import_show(voice, NULL, NULL, malformed);
-    g_error_free(malformed);
-    sensitivity(voice);
-    import_free(op);
+    kw_dialog_status(dlg, _("Saved."), FALSE);
+    read_all(voice);
+    kw_dialog_refresh(dlg);
+    voice_free(voice);
+    g_free(op);
 }
 
-static GBytes *import_read(const char *path, GError **error)
+static void kw_delete_done(GObject *source, GAsyncResult *result, gpointer data)
 {
-    const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    struct stat st;
-
-    if (fd < 0) {
-        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno), "%s", g_strerror(errno));
-        return NULL;
-    }
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
-        close(fd);
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                            _("The file is not a usable wake word package."));
-        return NULL;
-    }
-    if (st.st_size <= 0 || (guint64)st.st_size > WAKE_IMPORT_LIMIT) {
-        close(fd);
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                            st.st_size <= 0 ? _("The file is empty.") : _("The file is too large."));
-        return NULL;
-    }
-    const gsize size = (gsize)st.st_size;
-    guchar *buffer = g_malloc(size);
-    gsize done = 0;
-    while (done < size) {
-        const ssize_t got = read(fd, buffer + done, size - done);
-        if (got <= 0) {
-            close(fd);
-            g_free(buffer);
-            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                                _("The file is not a usable wake word package."));
-            return NULL;
-        }
-        done += (gsize)got;
-    }
-    guchar overflow = 0;
-    const ssize_t extra = read(fd, &overflow, 1);
-    close(fd);
-    if (extra != 0) {
-        g_free(buffer);
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, _("The file is too large."));
-        return NULL;
-    }
-    return g_bytes_new_take(buffer, size);
-}
-
-static void import_task(GTask *task, gpointer source, gpointer task_data, GCancellable *cancellable)
-{
-    Import *op = task_data;
-    GError *error = NULL;
-    GBytes *bytes;
-
-    (void)source;
-    (void)cancellable;
-    if (g_task_return_error_if_cancelled(task))
-        return;
-    bytes = import_read(op->path, &error);
-    if (bytes) {
-        g_task_return_pointer(task, bytes, (GDestroyNotify)g_bytes_unref);
-        return;
-    }
-    g_task_return_error(task, error ? error
-                                   : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, _("Could not read the file.")));
-}
-
-static void import_done(GObject *source, GAsyncResult *result, gpointer data)
-{
-    Import *op = data;
+    Read *op = data;
     Voice *voice = op->voice;
     GError *error = NULL;
-    GBytes *bytes = g_task_propagate_pointer(G_TASK(result), &error);
-    GObject *page = voice->gen == op->gen ? g_weak_ref_get(&voice->page) : NULL;
+    GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
+    KwDialog *dlg = (voice->gen == op->gen) ? voice->kw_dialog : NULL;
 
-    (void)source;
-    if (!page) {
-        g_clear_pointer(&bytes, g_bytes_unref);
+    if (!dlg) {
+        g_clear_pointer(&reply, g_variant_unref);
         g_clear_error(&error);
-        import_free(op);
+        voice_free(voice);
+        g_free(op);
         return;
     }
-    g_object_unref(page);
-    if (!bytes) {
+    dlg->busy = FALSE;
+    if (!reply) {
         if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-            import_show(voice, NULL, NULL, error);
+            kw_dialog_status(dlg, error ? error->message : _("Could not delete the wake word."), TRUE);
         g_clear_error(&error);
-        voice->busy = FALSE;
-        sensitivity(voice);
-        import_free(op);
-        return;
-    }
-    if (!voice->bus || !voice->owner) {
-        GError *gone = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, _("The service is not running."));
-        import_show(voice, NULL, NULL, gone);
-        g_error_free(gone);
-        voice->busy = FALSE;
-        g_bytes_unref(bytes);
-        sensitivity(voice);
-        import_free(op);
-        return;
-    }
-    g_dbus_connection_call(voice->bus, voice->owner, WAKE_PATH, WAKE_IFACE, "ImportKeyword",
-                           g_variant_new("(@ay)", g_variant_new_from_bytes(G_VARIANT_TYPE_BYTESTRING, bytes, TRUE)),
-                           G_VARIANT_TYPE("(a{sv})"), G_DBUS_CALL_FLAGS_NONE, WAKE_TIMEOUT, voice->cancel,
-                           import_call_done, op);
-    g_bytes_unref(bytes);
-}
-
-static void import_load(Voice *voice, guint gen, const char *path)
-{
-    Import *op = g_new0(Import, 1);
-    GTask *task = g_task_new(NULL, voice->cancel, import_done, op);
-
-    op->voice = voice_ref(voice);
-    op->gen = gen;
-    op->path = g_strdup(path);
-    g_task_set_task_data(task, op, NULL);
-    voice->busy = TRUE;
-    sensitivity(voice);
-    g_task_run_in_thread(task, import_task);
-    g_object_unref(task);
-}
-
-static void import_pick(GObject *source, GAsyncResult *result, gpointer data)
-{
-    GtkFileDialog *dialog = GTK_FILE_DIALOG(source);
-    Import *op = data;
-    Voice *voice = op->voice;
-    GError *error = NULL;
-    GFile *file = gtk_file_dialog_open_finish(dialog, result, &error);
-    GObject *page = voice->gen == op->gen ? g_weak_ref_get(&voice->page) : NULL;
-
-    if (!page) {
-        g_clear_object(&file);
-        g_clear_error(&error);
-        import_free(op);
-        return;
-    }
-    if (!file) {
-        const bool dismissed = error && (g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED) ||
-                                         g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_CANCELLED));
-        if (error && !dismissed && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-            import_show(voice, NULL, NULL, error);
-        g_clear_error(&error);
-        g_object_unref(page);
-        import_free(op);
+        kw_dialog_update_buttons(dlg);
+        voice_free(voice);
+        g_free(op);
         return;
     }
     g_clear_error(&error);
-    if (!voice_import_file(GTK_WIDGET(page), file)) {
-        GError *blocked = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
-                                              _("The wake word cannot be imported right now."));
-        import_show(voice, NULL, NULL, blocked);
-        g_error_free(blocked);
+    g_variant_unref(reply);
+    g_clear_pointer(&dlg->select_id, g_free);
+    kw_dialog_status(dlg, _("Deleted."), FALSE);
+    read_all(voice);
+    kw_dialog_refresh(dlg);
+    voice_free(voice);
+    g_free(op);
+}
+
+static void kw_new_clicked(GtkButton *button, gpointer data)
+{
+    KwDialog *dlg = data;
+    (void)button;
+    gtk_list_box_unselect_all(dlg->list);
+    kw_dialog_select_item(dlg, NULL);
+    kw_dialog_status(dlg, "", FALSE);
+    gtk_widget_grab_focus(GTK_WIDGET(dlg->label_entry));
+}
+
+static void kw_save_clicked(GtkButton *button, gpointer data)
+{
+    KwDialog *dlg = data;
+    (void)button;
+    if (dlg->busy || !dlg->voice->bus || !dlg->voice->owner)
+        return;
+    const char *label = gtk_editable_get_text(GTK_EDITABLE(dlg->label_entry));
+    const char *tokens = gtk_editable_get_text(GTK_EDITABLE(dlg->tokens_entry));
+    if (!label || !*label) {
+        kw_dialog_status(dlg, _("Enter a wake word first."), TRUE);
+        return;
     }
-    g_object_unref(file);
-    g_object_unref(page);
-    import_free(op);
+    Read *op = g_new0(Read, 1);
+    op->voice = voice_ref(dlg->voice);
+    op->gen = dlg->voice->gen;
+    dlg->busy = TRUE;
+    kw_dialog_update_buttons(dlg);
+    g_dbus_connection_call(dlg->voice->bus, dlg->voice->owner, WAKE_PATH, WAKE_IFACE, "SaveKeyword",
+                           g_variant_new("(sss)", dlg->editing_id ? dlg->editing_id : "", label, tokens ? tokens : ""),
+                           G_VARIANT_TYPE("(a{sv})"), G_DBUS_CALL_FLAGS_NONE, WAKE_TIMEOUT,
+                           dlg->voice->cancel, kw_save_done, op);
 }
 
-static void import_start(Voice *voice)
+static void kw_delete_clicked(GtkButton *button, gpointer data)
 {
-    GtkFileDialog *dialog = gtk_file_dialog_new();
-    GtkFileFilter *filter = gtk_file_filter_new();
-    GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
-    Import *op = g_new0(Import, 1);
-
-    op->voice = voice_ref(voice);
-    op->gen = voice->gen;
-    gtk_file_filter_set_name(filter, _("Wake word packages"));
-    gtk_file_filter_add_suffix(filter, "tswake");
-    g_list_store_append(filters, filter);
-    gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
-    gtk_file_dialog_set_title(dialog, _("Import wake word"));
-    gtk_file_dialog_open(dialog, GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(voice->keyword))), voice->cancel,
-                         import_pick, op);
-    g_object_unref(filters);
-    g_object_unref(filter);
-    g_object_unref(dialog);
+    KwDialog *dlg = data;
+    (void)button;
+    if (dlg->busy || !dlg->editing_id || !*dlg->editing_id || !dlg->voice->bus || !dlg->voice->owner)
+        return;
+    Read *op = g_new0(Read, 1);
+    op->voice = voice_ref(dlg->voice);
+    op->gen = dlg->voice->gen;
+    dlg->busy = TRUE;
+    kw_dialog_update_buttons(dlg);
+    g_dbus_connection_call(dlg->voice->bus, dlg->voice->owner, WAKE_PATH, WAKE_IFACE, "DeleteKeyword",
+                           g_variant_new("(s)", dlg->editing_id), G_VARIANT_TYPE("(b)"),
+                           G_DBUS_CALL_FLAGS_NONE, WAKE_TIMEOUT, dlg->voice->cancel, kw_delete_done, op);
 }
 
-gboolean voice_import_file(GtkWidget *page, GFile *file)
+static void kw_dialog_destroyed(GtkWidget *widget, gpointer data)
 {
-    Voice *voice = page ? g_object_get_data(G_OBJECT(page), "voice") : NULL;
-    char *path;
-
-    if (!voice || !file || !voice->loaded || !voice->bus || !voice->owner || !voice->can_import ||
-        voice->enroll_started || voice->enroll_busy || voice->busy)
-        return FALSE;
-    path = g_file_get_path(file);
-    if (!path)
-        return FALSE;
-    import_load(voice, voice->gen, path);
-    g_free(path);
-    return TRUE;
+    KwDialog *dlg = data;
+    (void)widget;
+    if (dlg->voice->kw_dialog == dlg)
+        dlg->voice->kw_dialog = NULL;
+    if (dlg->items)
+        g_ptr_array_unref(dlg->items);
+    g_free(dlg->editing_id);
+    g_free(dlg->select_id);
+    voice_free(dlg->voice);
+    g_free(dlg);
 }
 
-static void import_clicked(GtkButton *button, gpointer data)
+static void kw_dialog_close(Voice *voice)
+{
+    if (voice && voice->kw_dialog && voice->kw_dialog->window) {
+        GtkWindow *win = voice->kw_dialog->window;
+        voice->kw_dialog->window = NULL;
+        gtk_window_destroy(win);
+    }
+}
+
+static void kw_close_clicked(GtkButton *button, gpointer data)
+{
+    KwDialog *dlg = data;
+    (void)button;
+    if (dlg->window)
+        gtk_window_close(dlg->window);
+}
+
+static void kw_dialog_open(Voice *voice)
+{
+    if (voice->kw_dialog && voice->kw_dialog->window) {
+        gtk_window_present(voice->kw_dialog->window);
+        return;
+    }
+    KwDialog *dlg = g_new0(KwDialog, 1);
+    dlg->voice = voice_ref(voice);
+    dlg->items = g_ptr_array_new_with_free_func(kw_item_free);
+    voice->kw_dialog = dlg;
+
+    GtkWidget *win = gtk_window_new();
+    dlg->window = GTK_WINDOW(win);
+    gtk_window_set_title(dlg->window, _("Manage wake words"));
+    gtk_window_set_modal(dlg->window, TRUE);
+    gtk_window_set_default_size(dlg->window, 720, 360);
+    GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(voice->keyword));
+    if (root && GTK_IS_WINDOW(root))
+        gtk_window_set_transient_for(dlg->window, GTK_WINDOW(root));
+
+    GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 18);
+    gtk_widget_set_margin_start(outer, 20);
+    gtk_widget_set_margin_end(outer, 20);
+    gtk_widget_set_margin_top(outer, 16);
+    gtk_widget_set_margin_bottom(outer, 16);
+
+    /* Left pane: wake word list + New button */
+    GtkWidget *left = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_size_request(left, 250, -1);
+    GtkWidget *scrolled = gtk_scrolled_window_new();
+    gtk_widget_set_vexpand(scrolled, TRUE);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    dlg->list = GTK_LIST_BOX(gtk_list_box_new());
+    gtk_list_box_set_selection_mode(dlg->list, GTK_SELECTION_SINGLE);
+    gtk_widget_add_css_class(GTK_WIDGET(dlg->list), "boxed-list");
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), GTK_WIDGET(dlg->list));
+    dlg->btn_new = GTK_BUTTON(gtk_button_new_with_label(_("New wake word")));
+    gtk_box_append(GTK_BOX(left), scrolled);
+    gtk_box_append(GTK_BOX(left), GTK_WIDGET(dlg->btn_new));
+
+    /* Right pane: editor + action buttons */
+    GtkWidget *right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_set_hexpand(right, TRUE);
+    dlg->label_entry = GTK_ENTRY(gtk_entry_new());
+    gtk_entry_set_placeholder_text(dlg->label_entry, _("e.g. 小红小红"));
+    dlg->tokens_entry = GTK_ENTRY(gtk_entry_new());
+    gtk_entry_set_placeholder_text(dlg->tokens_entry, _("Leave empty to auto-generate"));
+    GtkWidget *hint = voice_label(_("Supports Chinese auto-conversion or numbered pinyin (e.g. xiao3 hong2)."), false);
+    gtk_widget_add_css_class(hint, "dim-label");
+    dlg->status = GTK_LABEL(voice_label("", false));
+    gtk_widget_set_vexpand(GTK_WIDGET(dlg->status), TRUE);
+    gtk_widget_set_valign(GTK_WIDGET(dlg->status), GTK_ALIGN_START);
+
+    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_set_halign(actions, GTK_ALIGN_END);
+    dlg->btn_delete = GTK_BUTTON(gtk_button_new_with_label(_("Delete")));
+    gtk_widget_add_css_class(GTK_WIDGET(dlg->btn_delete), "destructive-action");
+    dlg->btn_save = GTK_BUTTON(gtk_button_new_with_label(_("Save")));
+    gtk_widget_add_css_class(GTK_WIDGET(dlg->btn_save), "suggested-action");
+    GtkWidget *btn_close = gtk_button_new_with_label(_("Close"));
+    gtk_box_append(GTK_BOX(actions), GTK_WIDGET(dlg->btn_delete));
+    gtk_box_append(GTK_BOX(actions), GTK_WIDGET(dlg->btn_save));
+    gtk_box_append(GTK_BOX(actions), btn_close);
+
+    gtk_box_append(GTK_BOX(right), voice_label(_("Wake word"), false));
+    gtk_box_append(GTK_BOX(right), GTK_WIDGET(dlg->label_entry));
+    gtk_box_append(GTK_BOX(right), voice_label(_("Pinyin (optional)"), false));
+    gtk_box_append(GTK_BOX(right), GTK_WIDGET(dlg->tokens_entry));
+    gtk_box_append(GTK_BOX(right), hint);
+    gtk_box_append(GTK_BOX(right), GTK_WIDGET(dlg->status));
+    gtk_box_append(GTK_BOX(right), actions);
+
+    gtk_box_append(GTK_BOX(outer), left);
+    gtk_box_append(GTK_BOX(outer), right);
+    gtk_window_set_child(dlg->window, outer);
+
+    g_signal_connect(dlg->list, "row-selected", G_CALLBACK(kw_list_row_selected), dlg);
+    g_signal_connect(dlg->btn_new, "clicked", G_CALLBACK(kw_new_clicked), dlg);
+    g_signal_connect(dlg->btn_save, "clicked", G_CALLBACK(kw_save_clicked), dlg);
+    g_signal_connect(dlg->btn_delete, "clicked", G_CALLBACK(kw_delete_clicked), dlg);
+    g_signal_connect(btn_close, "clicked", G_CALLBACK(kw_close_clicked), dlg);
+    g_signal_connect(win, "destroy", G_CALLBACK(kw_dialog_destroyed), dlg);
+
+    kw_dialog_refresh(dlg);
+    gtk_window_present(dlg->window);
+}
+
+static void manage_keywords_clicked(GtkButton *button, gpointer data)
 {
     (void)button;
-    import_start(data);
+    kw_dialog_open(data);
 }
 
 static void read_next(Read *op)
@@ -1184,12 +1349,32 @@ static void apply_done(GObject *source, GAsyncResult *result, gpointer data)
     voice->busy = FALSE;
     voice->apply_pending = FALSE;
     if (reply) {
+        GVariant *dict = g_variant_get_child_value(reply, 0);
+        g_clear_pointer(&voice->current, g_variant_unref);
+        voice->current = dict;
+        for (guint i = 0; voice->rows && i < voice->rows->len; i++) {
+            AdvRow *row = g_ptr_array_index(voice->rows, i);
+            row->base = lookup_number(voice->current, row->key, row->type);
+        }
         g_variant_unref(reply);
-        message(voice, _("Applied."), FALSE);
+        message(voice, _("Saved."), FALSE);
+        if (voice->dirty) {
+            voice->dirty = FALSE;
+            send_apply(voice);
+            if (voice->busy) {
+                voice_free(voice);
+                g_free(op);
+                return;
+            }
+        }
         read_all(voice);
     } else {
-        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        voice->dirty = FALSE;
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
             message(voice, error ? error->message : _("The service rejected these settings."), TRUE);
+            if (voice->current)
+                snapshot(voice);
+        }
         g_clear_error(&error);
     }
     sensitivity(voice);
@@ -1302,7 +1487,6 @@ static GVariant *collect(Voice *voice)
     bool speaker_on = gtk_switch_get_active(voice->speaker);
     bool reject = speaker_on && !gtk_switch_get_active(voice->guest);
     bool changed = FALSE;
-    double threshold = gtk_spin_button_get_value(voice->threshold);
     const char *keyword = lookup_text(voice->current, "keyword");
     guint selected = gtk_drop_down_get_selected(voice->keyword);
     GListModel *model = gtk_drop_down_get_model(voice->keyword);
@@ -1313,9 +1497,37 @@ static GVariant *collect(Voice *voice)
         g_variant_builder_add(&builder, "{sv}", "enabled", g_variant_new_boolean(enabled));
         changed = TRUE;
     }
-    if (fabs(threshold - lookup_number(voice->current, "threshold", 'd')) > 1e-9) {
-        g_variant_builder_add(&builder, "{sv}", "threshold", g_variant_new_double(threshold));
+    gboolean sound = gtk_switch_get_active(voice->sound);
+    if (sound != lookup_bool(voice->current, "wake_sound", FALSE)) {
+        g_variant_builder_add(&builder, "{sv}", "wake_sound", g_variant_new_boolean(sound));
         changed = TRUE;
+    }
+    gboolean debug = gtk_switch_get_active(voice->debug);
+    if (debug != lookup_bool(voice->current, "debug_wake", FALSE)) {
+        g_variant_builder_add(&builder, "{sv}", "debug_wake", g_variant_new_boolean(debug));
+        changed = TRUE;
+    }
+    if (voice->sherpa_threshold) {
+        GVariant *cur_st = g_variant_lookup_value(voice->current, "sherpa_keywords_threshold", NULL);
+        if (cur_st) {
+            g_variant_unref(cur_st);
+            double st = gtk_spin_button_get_value(voice->sherpa_threshold);
+            if (fabs(st - lookup_number(voice->current, "sherpa_keywords_threshold", 'd')) > 1e-9) {
+                g_variant_builder_add(&builder, "{sv}", "sherpa_keywords_threshold", g_variant_new_double(st));
+                changed = TRUE;
+            }
+        }
+    }
+    if (voice->sherpa_score) {
+        GVariant *cur_ss = g_variant_lookup_value(voice->current, "sherpa_keywords_score", NULL);
+        if (cur_ss) {
+            g_variant_unref(cur_ss);
+            double ss = gtk_spin_button_get_value(voice->sherpa_score);
+            if (fabs(ss - lookup_number(voice->current, "sherpa_keywords_score", 'd')) > 1e-9) {
+                g_variant_builder_add(&builder, "{sv}", "sherpa_keywords_score", g_variant_new_double(ss));
+                changed = TRUE;
+            }
+        }
     }
     if (selected != GTK_INVALID_LIST_POSITION && model && g_list_model_get_n_items(model) > selected) {
         const char *chosen = chosen_keyword(voice);
@@ -1355,19 +1567,24 @@ static GVariant *collect(Voice *voice)
     return g_variant_ref_sink(g_variant_new("(a{sv})", &builder));
 }
 
-static void apply_clicked(GtkButton *button, gpointer data)
+static void clear_apply_timer(Voice *voice)
 {
-    Voice *voice = data;
+    if (voice->apply_timer) {
+        g_source_remove(voice->apply_timer);
+        voice->apply_timer = 0;
+    }
+}
+
+static void send_apply(Voice *voice)
+{
     GVariant *patch;
     Read *op;
-    (void)button;
-    if (!voice->bus || !voice->owner || voice->busy)
+    clear_apply_timer(voice);
+    if (!voice->loaded || !voice->bus || !voice->owner || voice->busy || voice->enroll_started)
         return;
     patch = collect(voice);
-    if (!patch) {
-        message(voice, _("Nothing changed."), FALSE);
+    if (!patch)
         return;
-    }
     op = g_new0(Read, 1);
     op->voice = voice_ref(voice);
     op->gen = voice->gen;
@@ -1378,6 +1595,60 @@ static void apply_clicked(GtkButton *button, gpointer data)
                            G_VARIANT_TYPE("(a{sv})"), G_DBUS_CALL_FLAGS_NONE, WAKE_TIMEOUT, voice->cancel,
                            apply_done, op);
     g_variant_unref(patch);
+}
+
+static gboolean on_apply_timeout(gpointer data)
+{
+    Voice *voice = data;
+    GObject *page = g_weak_ref_get(&voice->page);
+    voice->apply_timer = 0;
+    if (page) {
+        g_object_unref(page);
+        if (voice->loaded && voice->bus && voice->owner && !voice->enroll_started) {
+            if (voice->busy)
+                voice->dirty = TRUE;
+            else
+                send_apply(voice);
+        }
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void schedule_apply(Voice *voice, guint delay_ms)
+{
+    if (voice->syncing || !voice->loaded || !voice->bus || !voice->owner || voice->enroll_started)
+        return;
+    if (delay_ms == 0) {
+        clear_apply_timer(voice);
+        if (voice->busy) {
+            voice->dirty = TRUE;
+            return;
+        }
+        send_apply(voice);
+        return;
+    }
+    clear_apply_timer(voice);
+    voice->apply_timer = g_timeout_add_full(G_PRIORITY_DEFAULT, delay_ms, on_apply_timeout,
+                                            voice_ref(voice), voice_free);
+}
+
+static void switch_changed(GtkSwitch *sw, GParamSpec *spec, gpointer data)
+{
+    Voice *voice = data;
+    (void)sw; (void)spec;
+    if (voice->syncing)
+        return;
+    sensitivity(voice);
+    schedule_apply(voice, 0);
+}
+
+static void spin_changed(GtkSpinButton *spin, gpointer data)
+{
+    Voice *voice = data;
+    (void)spin;
+    if (voice->syncing)
+        return;
+    schedule_apply(voice, 350);
 }
 
 static void restore_done(GObject *source, GAsyncResult *result, gpointer data)
@@ -1393,12 +1664,23 @@ static void restore_done(GObject *source, GAsyncResult *result, gpointer data)
     if (page) {
         g_object_unref(page);
         if (choice == 0 && voice->defaults) {
-            gtk_spin_button_set_value(voice->threshold, lookup_number(voice->defaults, "threshold", 'd'));
+            voice->syncing = TRUE;
+            if (voice->sherpa_threshold) {
+                double v = lookup_number(voice->defaults, "sherpa_keywords_threshold", 'd');
+                if (v > 0.0)
+                    gtk_spin_button_set_value(voice->sherpa_threshold, v);
+            }
+            if (voice->sherpa_score) {
+                double v = lookup_number(voice->defaults, "sherpa_keywords_score", 'd');
+                if (v > 0.0)
+                    gtk_spin_button_set_value(voice->sherpa_score, v);
+            }
             for (guint i = 0; voice->rows && i < voice->rows->len; i++) {
                 AdvRow *row = g_ptr_array_index(voice->rows, i);
                 gtk_spin_button_set_value(row->spin, lookup_number(voice->defaults, row->key, row->type));
             }
-            message(voice, _("Recommended values loaded. Tap Apply to save them."), FALSE);
+            voice->syncing = FALSE;
+            schedule_apply(voice, 0);
         }
     }
     g_object_unref(dialog);
@@ -1431,16 +1713,11 @@ static void restore_clicked(GtkButton *button, gpointer data)
 static void keyword_changed(GtkDropDown *dropdown, GParamSpec *spec, gpointer data)
 {
     Voice *voice = data;
-    const char *chosen = chosen_keyword(voice);
-    const bool custom = chosen && *chosen && strcmp(chosen, "xiaohong");
     (void)dropdown; (void)spec;
-    if (custom && (gtk_switch_get_active(voice->speaker) || gtk_switch_get_active(voice->preload) ||
-                   lookup_bool(voice->current, "reject_unknown_wake", FALSE)))
-        import_message(voice, _("This wake word needs family recognition and keeping the model in memory "
-                                "off. Turn them off and apply first."), FALSE);
-    else
-        import_message(voice, "", FALSE);
+    if (voice->syncing)
+        return;
     sensitivity(voice);
+    schedule_apply(voice, 0);
 }
 
 static void member_changed(GtkDropDown *dropdown, GParamSpec *spec, gpointer data)
@@ -1460,9 +1737,15 @@ static void speaker_changed(GtkSwitch *sw, GParamSpec *spec, gpointer data)
 {
     Voice *voice = data;
     (void)sw; (void)spec;
-    if (!gtk_switch_get_active(voice->speaker))
+    if (voice->syncing)
+        return;
+    if (!gtk_switch_get_active(voice->speaker)) {
+        voice->syncing = TRUE;
         gtk_switch_set_active(voice->guest, TRUE);
+        voice->syncing = FALSE;
+    }
     sensitivity(voice);
+    schedule_apply(voice, 0);
 }
 
 static void on_appeared(GDBusConnection *bus, const char *name, const char *owner, gpointer data)
@@ -2009,12 +2292,16 @@ GtkWidget *build_voice_page(void)
     g_weak_ref_init(&voice->page, NULL);
 
     voice->keyword = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
-    voice->import = GTK_BUTTON(gtk_button_new_with_label(_("Import wake word")));
-    voice->import_note = GTK_LABEL(voice_label("", false));
-    gtk_widget_set_visible(GTK_WIDGET(voice->import_note), FALSE);
+    voice->manage_keywords = GTK_BUTTON(gtk_button_new_with_label(_("Manage wake words")));
     voice->enabled = GTK_SWITCH(gtk_switch_new());
-    voice->threshold = GTK_SPIN_BUTTON(gtk_spin_button_new_with_range(0.1, 0.99, 0.01));
-    gtk_spin_button_set_digits(voice->threshold, 2);
+    voice->sound = GTK_SWITCH(gtk_switch_new());
+    voice->debug = GTK_SWITCH(gtk_switch_new());
+    voice->sherpa_threshold = GTK_SPIN_BUTTON(gtk_spin_button_new_with_range(0.05, 0.99, 0.01));
+    gtk_spin_button_set_digits(voice->sherpa_threshold, 2);
+    gtk_spin_button_set_value(voice->sherpa_threshold, 0.20);
+    voice->sherpa_score = GTK_SPIN_BUTTON(gtk_spin_button_new_with_range(0.1, 5.0, 0.1));
+    gtk_spin_button_set_digits(voice->sherpa_score, 2);
+    gtk_spin_button_set_value(voice->sherpa_score, 2.0);
     voice->speaker = GTK_SWITCH(gtk_switch_new());
     voice->guest = GTK_SWITCH(gtk_switch_new());
     voice->preload = GTK_SWITCH(gtk_switch_new());
@@ -2041,17 +2328,19 @@ GtkWidget *build_voice_page(void)
         gtk_box_append(GTK_BOX(box), header);
     }
     gtk_box_append(GTK_BOX(box), voice_row(_("Wake word"), GTK_WIDGET(voice->enabled)));
+    gtk_box_append(GTK_BOX(box), voice_row(_("Play sound when detected"), GTK_WIDGET(voice->sound)));
+    gtk_box_append(GTK_BOX(box), voice_row(_("Debug wake word"), GTK_WIDGET(voice->debug)));
     {
         GtkWidget *keyword_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
         gtk_box_append(GTK_BOX(keyword_row), voice_row(_("Keyword"), GTK_WIDGET(voice->keyword)));
         gtk_widget_set_hexpand(GTK_WIDGET(voice->keyword), true);
-        gtk_widget_set_valign(GTK_WIDGET(voice->import), GTK_ALIGN_CENTER);
-        gtk_box_append(GTK_BOX(keyword_row), GTK_WIDGET(voice->import));
+        gtk_widget_set_valign(GTK_WIDGET(voice->manage_keywords), GTK_ALIGN_CENTER);
+        gtk_box_append(GTK_BOX(keyword_row), GTK_WIDGET(voice->manage_keywords));
         gtk_box_append(GTK_BOX(box), keyword_row);
-        gtk_box_append(GTK_BOX(box), GTK_WIDGET(voice->import_note));
     }
-    gtk_box_append(GTK_BOX(box), voice_row(_("Sensitivity threshold"), GTK_WIDGET(voice->threshold)));
-    gtk_box_append(GTK_BOX(box), voice_label(_("A lower threshold reacts to softer speech but also to more noise."), false));
+    gtk_box_append(GTK_BOX(box), voice_row(_("Trigger threshold"), GTK_WIDGET(voice->sherpa_threshold)));
+    gtk_box_append(GTK_BOX(box), voice_row(_("Keyword boost score"), GTK_WIDGET(voice->sherpa_score)));
+    gtk_box_append(GTK_BOX(box), voice_label(_("Lower threshold or higher boost score makes waking easier; adjust if false triggers occur."), false));
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(voice->state));
 
     gtk_box_append(GTK_BOX(box), voice_label(_("Family voiceprints"), true));
@@ -2115,12 +2404,9 @@ GtkWidget *build_voice_page(void)
     voice->advanced = GTK_BOX(advanced);
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(voice->expander));
 
-    voice->apply = GTK_BUTTON(gtk_button_new_with_label(_("Apply")));
     voice->restore = GTK_BUTTON(gtk_button_new_with_label(_("Recommended values")));
-    gtk_widget_add_css_class(GTK_WIDGET(voice->apply), "suggested-action");
     gtk_widget_set_halign(buttons, GTK_ALIGN_END);
     gtk_box_append(GTK_BOX(buttons), GTK_WIDGET(voice->restore));
-    gtk_box_append(GTK_BOX(buttons), GTK_WIDGET(voice->apply));
     gtk_box_append(GTK_BOX(box), buttons);
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(voice->message));
 
@@ -2128,9 +2414,16 @@ GtkWidget *build_voice_page(void)
     g_object_set_data_full(G_OBJECT(scrolled), "voice", voice, voice_free);
     g_weak_ref_set(&voice->page, scrolled);
 
+    g_signal_connect(voice->enabled, "notify::active", G_CALLBACK(switch_changed), voice);
+    g_signal_connect(voice->sound, "notify::active", G_CALLBACK(switch_changed), voice);
+    g_signal_connect(voice->debug, "notify::active", G_CALLBACK(switch_changed), voice);
+    g_signal_connect(voice->guest, "notify::active", G_CALLBACK(switch_changed), voice);
+    g_signal_connect(voice->preload, "notify::active", G_CALLBACK(switch_changed), voice);
     g_signal_connect(voice->speaker, "notify::active", G_CALLBACK(speaker_changed), voice);
-    g_signal_connect(voice->apply, "clicked", G_CALLBACK(apply_clicked), voice);
+    g_signal_connect(voice->sherpa_threshold, "value-changed", G_CALLBACK(spin_changed), voice);
+    g_signal_connect(voice->sherpa_score, "value-changed", G_CALLBACK(spin_changed), voice);
     g_signal_connect(voice->keyword, "notify::selected", G_CALLBACK(keyword_changed), voice);
+    g_signal_connect(voice->manage_keywords, "clicked", G_CALLBACK(manage_keywords_clicked), voice);
     g_signal_connect(voice->member, "notify::selected", G_CALLBACK(member_changed), voice);
     g_signal_connect(voice->enroll_start, "clicked", G_CALLBACK(enroll_start_clicked), voice);
     g_signal_connect(voice->enroll_again, "clicked", G_CALLBACK(enroll_again_clicked), voice);
@@ -2138,11 +2431,8 @@ GtkWidget *build_voice_page(void)
     g_signal_connect(voice->enroll_cancel, "clicked", G_CALLBACK(enroll_cancel_clicked), voice);
     g_signal_connect(voice->member_delete, "clicked", G_CALLBACK(member_delete_clicked), voice);
     g_signal_connect(voice->restore, "clicked", G_CALLBACK(restore_clicked), voice);
-    g_signal_connect(voice->import, "clicked", G_CALLBACK(import_clicked), voice);
     g_signal_connect(scrolled, "map", G_CALLBACK(voice_mapped), voice);
     g_signal_connect(scrolled, "unmap", G_CALLBACK(voice_unmapped), voice);
-
-    gtk_widget_set_visible(GTK_WIDGET(voice->import), FALSE);
     sensitivity(voice);
     refresh_state(voice);
     return scrolled;

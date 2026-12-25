@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "keyword_store.hpp"
 #include "models.hpp"
+#include "sherpa_spotter.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -47,16 +49,29 @@ void run(const std::string &dir, bool speaker, bool fp16, bool memory) {
     if (!input.read(reinterpret_cast<char *>(pcm.data()), pcm.size() * sizeof(Sample)))
         throw std::runtime_error("missing PCM fixture");
     const PcmBuffer word(pcm.begin() + 4320, pcm.begin() + 20560);
-    std::printf("model=%s storage_requested=%d baseline_pss_kib=%ld\n", speaker ? "campplus" : "kws", fp16, pss());
+    const std::string sherpaDir = defaultSherpaModelDir();
+    PcmBuffer sherpaPcm;
+    if (!speaker) {
+        std::ifstream wav(sherpaDir + "/test_wavs/3.wav", std::ios::binary);
+        if (!wav) throw std::runtime_error("missing Sherpa test_wavs/3.wav");
+        wav.seekg(0, std::ios::end);
+        const auto bytes = static_cast<size_t>(wav.tellg()) - 44;
+        wav.seekg(44, std::ios::beg);
+        sherpaPcm.resize(bytes / sizeof(Sample));
+        if (!wav.read(reinterpret_cast<char *>(sherpaPcm.data()),
+                      static_cast<std::streamsize>(sherpaPcm.size() * sizeof(Sample))))
+            throw std::runtime_error("cannot read Sherpa test_wavs/3.wav");
+    }
+    std::printf("model=%s storage_requested=%d baseline_pss_kib=%ld\n", speaker ? "campplus" : "sherpa", fp16, pss());
     std::unique_ptr<CampPlus> cam;
-    std::unique_ptr<WakeSpotter> spotter;
+    std::unique_ptr<SherpaSpotter> spotter;
     auto load = [&] {
         if (speaker) {
             cam = std::make_unique<CampPlus>(dir, fp16);
             if (!cam->available()) throw std::runtime_error("CAM++ unavailable");
         } else {
-            spotter = std::make_unique<WakeSpotter>(dir, .65, 40, 0, fp16);
-            if (!spotter->available()) throw std::runtime_error("KWS unavailable");
+            spotter = std::make_unique<SherpaSpotter>(sherpaDir, 2.0, 0.2, "wensente", "w én s ēn t è k ǎ s uǒ");
+            if (!spotter->available()) throw std::runtime_error("Sherpa KWS unavailable: " + spotter->lastError());
         }
     };
     auto infer = [&] {
@@ -67,12 +82,14 @@ void run(const std::string &dir, bool speaker, bool fp16, bool memory) {
         } else {
             spotter->reset();
             int hits = 0;
-            for (SampleIndex i = 0; i < 25520; i += 320) {
-                const SampleIndex end = std::min<SampleIndex>(i + 320, 25520);
-                spotter->feed({{i, end}, {pcm.begin() + i, pcm.begin() + end}});
+            for (SampleIndex i = 0; i < static_cast<SampleIndex>(sherpaPcm.size()); i += 320) {
+                const SampleIndex end = std::min<SampleIndex>(i + 320, static_cast<SampleIndex>(sherpaPcm.size()));
+                spotter->feed({{i, end}, {sherpaPcm.begin() + i, sherpaPcm.begin() + end}});
                 while (spotter->poll().hit) ++hits;
             }
-            if (hits != 1) throw std::runtime_error("unexpected KWS result");
+            spotter->flush();
+            while (spotter->poll().hit) ++hits;
+            if (hits != 1) throw std::runtime_error("unexpected Sherpa KWS result");
         }
     };
     auto clear = [&] { cam.reset(); spotter.reset(); };
@@ -114,7 +131,7 @@ void run(const std::string &dir, bool speaker, bool fp16, bool memory) {
     clear();
     std::printf("released_pss_kib=%ld\n", pss());
 }
-}
+}  // namespace
 
 int main(int argc, char **argv) try {
     if (argc != 5 || (std::string(argv[2]) != "kws" && std::string(argv[2]) != "campplus") ||

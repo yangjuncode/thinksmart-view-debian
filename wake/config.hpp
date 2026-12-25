@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -12,9 +13,11 @@ struct Config {
     std::string speakerMode = "off";
     bool rejectUnknownWake = false;
     bool speakerPreload = true;
-    double threshold = 0.65;
-    int64_t confirmMs = 40;
-    int64_t dedupMs = 2000;
+    bool wakeSound = false;
+    bool debugWake = false;
+    double sherpaKeywordsScore = 2.0;
+    double sherpaKeywordsThreshold = 0.20;
+    int64_t dedupMs = 1200;
     int64_t gateThresholdDbfs = -48;
     int64_t preRollMs = 160;
     int64_t holdMs = 800;
@@ -26,8 +29,8 @@ struct Config {
 };
 
 enum class ConfigKey {
-    Enabled, Keyword, VadMode, SpeakerMode, RejectUnknownWake, SpeakerPreload,
-    Threshold, ConfirmMs, DedupMs, GateThresholdDbfs, PreRollMs, HoldMs,
+    Enabled, Keyword, VadMode, SpeakerMode, RejectUnknownWake, SpeakerPreload, WakeSound, DebugWake,
+    SherpaKeywordsScore, SherpaKeywordsThreshold, DedupMs, GateThresholdDbfs, PreRollMs, HoldMs,
     SpeakerThreshold, AmbiguityGap, MinKeywordMs, MaxKeywordMs, MinVoicedMs,
 };
 

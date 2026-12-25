@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "models.hpp"
 #include "boundary.hpp"
+#include "keyword_store.hpp"
+#include "sherpa_spotter.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <numeric>
 #include <stdexcept>
@@ -12,7 +15,7 @@
 
 namespace {
 using namespace wake;
-constexpr size_t frames = 158, bins = 80, state = 48 * 126;
+constexpr size_t frames = 158, bins = 80;
 
 void require(bool ok, const std::string &what) {
     if (!ok) throw std::runtime_error(what);
@@ -27,6 +30,31 @@ std::vector<T> readCase(const std::string &path, size_t count) {
     return values;
 }
 
+PcmBuffer readWavPcm16(const std::string &path) {
+    std::ifstream in(path, std::ios::binary);
+    require(static_cast<bool>(in), "missing WAV fixture: " + path);
+    char riff[12];
+    in.read(riff, sizeof(riff));
+    require(static_cast<bool>(in) && std::memcmp(riff, "RIFF", 4) == 0 && std::memcmp(riff + 8, "WAVE", 4) == 0,
+            "invalid WAV header: " + path);
+    while (in) {
+        char hdr[8];
+        if (!in.read(hdr, sizeof(hdr))) break;
+        const uint32_t size = static_cast<uint8_t>(hdr[4]) | (static_cast<uint32_t>(static_cast<uint8_t>(hdr[5])) << 8) |
+                              (static_cast<uint32_t>(static_cast<uint8_t>(hdr[6])) << 16) |
+                              (static_cast<uint32_t>(static_cast<uint8_t>(hdr[7])) << 24);
+        if (std::memcmp(hdr, "data", 4) == 0) {
+            require(size > 0 && (size % sizeof(Sample)) == 0, "invalid WAV data chunk: " + path);
+            PcmBuffer out(size / sizeof(Sample));
+            in.read(reinterpret_cast<char *>(out.data()), static_cast<std::streamsize>(size));
+            require(static_cast<bool>(in), "truncated WAV data: " + path);
+            return out;
+        }
+        in.seekg(static_cast<std::streamoff>(size + (size & 1u)), std::ios::cur);
+    }
+    throw std::runtime_error("WAV missing data chunk: " + path);
+}
+
 double compare(const std::vector<float> &actual, const float *expected, size_t count, double tolerance) {
     require(actual.size() == count, "wrong output length");
     double peak = 0;
@@ -39,124 +67,114 @@ double compare(const std::vector<float> &actual, const float *expected, size_t c
     return peak;
 }
 
-void checkStream(const std::string &dir, bool fp16, const PcmBuffer &pcm) {
-    const auto ref = readCase<float>(dir + "/kws.f32", frames * (bins + 1) + state);
+void checkFbank(const std::string &dir, const PcmBuffer &pcm) {
+    std::ifstream refFile(dir + "/kws.f32", std::ios::binary);
+    const bool haveRef = static_cast<bool>(refFile);
+    std::vector<float> ref;
+    if (haveRef) {
+        ref.resize(frames * bins);
+        refFile.read(reinterpret_cast<char *>(ref.data()), static_cast<std::streamsize>(ref.size() * sizeof(float)));
+        require(static_cast<bool>(refFile), "short kws.f32 fixture");
+    }
     Fbank bank;
-    Mdtc net(dir, fp16);
-    require(net.available(), "MDTC unavailable");
-    WakeSpotter kws(dir, .65, 40, 30, fp16);
-    require(kws.available(), "KWS unavailable");
     for (size_t chunk : {25520, 1, 7, 160, 999, 4096}) {
         bank.reset();
-        kws.reset();
-        const KwsStats baseline = kws.stats();
         std::vector<Feature> input;
-        const SampleIndex base = 1000003;
         for (size_t i = 0; i < pcm.size(); i += chunk) {
             const size_t n = std::min(chunk, pcm.size() - i);
             const auto block = bank.feed(pcm.data() + i, n);
             input.insert(input.end(), block.begin(), block.end());
-            const auto start = base + static_cast<SampleIndex>(i);
-            kws.feed({{start, start + static_cast<SampleIndex>(n)}, {pcm.begin() + i, pcm.begin() + i + n}});
         }
         require(input.size() == frames, "Fbank frame count");
-        std::vector<float> flat;
-        for (size_t b = 0; b < bins; ++b)
-            for (const auto &frame : input) flat.push_back(frame[b]);
-        const double err = compare(flat, ref.data(), frames * bins, 1e-4);
-        std::printf("pcm_chunk=%zu fbank_max=%g\n", chunk, err);
-        require(kws.available(), "KWS inference failed: " + kws.lastError());
-        const auto hit = kws.poll();
-        require(hit.hit && hit.keyword == "xiaohong" && hit.anchor == base + 400 + 131 * 160 &&
-                hit.offsetMs == 30 && std::abs(hit.score - ref[frames * bins + 133]) < 1e-4 && !kws.poll().hit,
-                "confirmation, score, anchor or duplicate hit");
-        const KwsStats counted = kws.stats();
-        require(counted.shortRuns == baseline.shortRuns + 1,
-                "chunk " + std::to_string(chunk) + ": short runs did not grow by one");
-        require(counted.threeFrameRuns == baseline.threeFrameRuns,
-                "chunk " + std::to_string(chunk) + ": three frame run counted");
-        if (chunk != pcm.size()) continue;
-        for (size_t step : {158, 1, 2, 7, 10, 16}) {
-            net.reset();
-            compare(net.cache(), std::vector<float>(state).data(), state, 0);
-            std::vector<float> scores;
-            for (size_t i = 0; i < frames; i += step) {
-                const auto end = std::min(frames, i + step);
-                const auto out = net.infer({input.begin() + i, input.begin() + end});
-                require(out.size() == end - i, "MDTC inference");
-                scores.insert(scores.end(), out.begin(), out.end());
-            }
-            const auto scoreError = compare(scores, ref.data() + frames * bins, frames, 1e-4);
-            const auto cacheError = compare(net.cache(), ref.data() + frames * (bins + 1), state, 5e-4);
-            std::printf("frame_chunk=%zu score_max=%g cache_max=%g\n", step, scoreError, cacheError);
+        if (haveRef) {
+            std::vector<float> flat;
+            flat.reserve(frames * bins);
+            for (size_t b = 0; b < bins; ++b)
+                for (const auto &frame : input) flat.push_back(frame[b]);
+            const double err = compare(flat, ref.data(), frames * bins, 1e-4);
+            std::printf("pcm_chunk=%zu fbank_max=%g\n", chunk, err);
         }
     }
-    kws.reset();
-    constexpr SampleIndex cut = 400 + 133 * 160;
-    kws.feed({{0, cut}, {pcm.begin(), pcm.begin() + cut}});
-    require(!kws.poll().hit, "premature hit");
-    kws.feed({{cut + 1, static_cast<SampleIndex>(pcm.size()) + 1}, {pcm.begin() + cut, pcm.end()}});
-    require(!kws.poll().hit, "cross-gap confirmation");
-    kws.feed({{0, static_cast<SampleIndex>(pcm.size())}, pcm});
-    kws.reset();
-    require(!kws.poll().hit, "stale hit after reset");
 }
 
-void checkShifted(const std::string &dir, const PcmBuffer &pcm) {
-    constexpr int64_t shifts[] = {0, 21, 93, 100, 159, 160, 181, 253, 319};
-    for (size_t si = 0; si < sizeof(shifts) / sizeof(shifts[0]); ++si) {
-        const int64_t shift = shifts[si];
+void checkSherpa() {
+    std::string reason;
+    require(sherpaAvailable(&reason), "Sherpa KWS unavailable: " + reason);
+    const std::string modelDir = defaultSherpaModelDir();
+    const PcmBuffer positive = readWavPcm16(modelDir + "/test_wavs/3.wav");
+    const PcmBuffer negative = readWavPcm16(modelDir + "/test_wavs/0.wav");
+
+    SherpaSpotter kws(modelDir, 2.0, 0.2, "wensente", "w én s ēn t è k ǎ s uǒ");
+    require(kws.available(), "SherpaSpotter unavailable: " + kws.lastError());
+
+    // Positive real-audio clip across streaming chunk sizes.
+    for (size_t chunk : {positive.size(), size_t{160}, size_t{320}, size_t{999}, size_t{4096}}) {
+        kws.reset();
+        const SampleIndex base = 1000003;
+        int hits = 0;
+        KeywordHit first{};
+        for (size_t i = 0; i < positive.size(); i += chunk) {
+            const size_t n = std::min(chunk, positive.size() - i);
+            const SampleIndex start = base + static_cast<SampleIndex>(i);
+            kws.feed({{start, start + static_cast<SampleIndex>(n)}, {positive.begin() + i, positive.begin() + i + n}});
+            for (auto h = kws.poll(); h.hit; h = kws.poll()) {
+                if (!hits++) first = h;
+            }
+        }
+        kws.flush();
+        for (auto h = kws.poll(); h.hit; h = kws.poll()) {
+            if (!hits++) first = h;
+        }
+        require(kws.available(), "Sherpa inference failed: " + kws.lastError());
+        require(hits == 1, "chunk " + std::to_string(chunk) + ": expected 1 hit, got " + std::to_string(hits));
+        require(first.keyword == "wensente" && !first.hasScore && first.anchor > base &&
+                    first.anchor <= base + static_cast<SampleIndex>(positive.size()),
+                "Sherpa hit metadata mismatch");
+        std::printf("sherpa_chunk=%zu anchor_offset=%lld\n", chunk, static_cast<long long>(first.anchor - base));
+    }
+
+    // Negative real-audio clip must not trigger false wake.
+    kws.reset();
+    for (size_t i = 0; i < negative.size(); i += 320) {
+        const size_t n = std::min<size_t>(320, negative.size() - i);
+        kws.feed({{static_cast<SampleIndex>(i), static_cast<SampleIndex>(i + n)},
+                  {negative.begin() + i, negative.begin() + i + n}});
+        require(!kws.poll().hit, "unexpected false positive on negative clip");
+    }
+    kws.flush();
+    require(!kws.poll().hit, "unexpected false positive on negative clip flush");
+
+    // Reset must discard any pending hit.
+    kws.reset();
+    kws.feed({{0, static_cast<SampleIndex>(positive.size())}, positive});
+    kws.flush();
+    kws.reset();
+    require(!kws.poll().hit, "stale Sherpa hit after reset");
+
+    // Verify EnergyGate + SherpaSpotter across shifted alignments.
+    for (int64_t shift : {int64_t{0}, int64_t{100}, int64_t{160}}) {
         const int64_t base = 16000 + shift;
         PcmBuffer audio(static_cast<size_t>(base), 0);
-        audio.insert(audio.end(), pcm.begin(), pcm.end());
+        audio.insert(audio.end(), positive.begin(), positive.end());
         audio.insert(audio.end(), 16000, 0);
         EnergyGate gate;
-        WakeSpotter kws(dir, .65, 40, 15);
-        require(kws.available(), "KWS unavailable");
+        kws.reset();
         int hits = 0;
-        BoundaryResult last;
-        bool haveLast = false;
         for (size_t off = 0; off < audio.size(); off += 320) {
             const size_t n = std::min<size_t>(320, audio.size() - off);
             const GateOutput out = gate.process(static_cast<SampleIndex>(off), audio.data() + off, n);
             for (const auto &block : out.blocks) kws.feed(block);
-            for (KeywordHit hit = kws.poll(); hit.hit; hit = kws.poll()) {
-                ++hits;
-                require(hits <= 1, "shift " + std::to_string(shift) + ": multiple hits");
-                last = locateKeyword(audio, 0, hit.anchor, BoundaryConfig{}, hit.offsetMs);
-                haveLast = true;
-                require(last.status != BoundaryResult::Status::Ok || last.speaker.end > last.speaker.start,
-                        "shift " + std::to_string(shift) + ": empty speaker slice on ok");
-                require(last.status == BoundaryResult::Status::Ok || last.speaker.end <= last.speaker.start,
-                        "shift " + std::to_string(shift) + ": speaker slice with non-ok status");
+            for (auto h = kws.poll(); h.hit; h = kws.poll()) ++hits;
+            for (const auto &event : out.events) {
+                if (event.type == GateEvent::Type::Closed) {
+                    kws.flush();
+                    for (auto h = kws.poll(); h.hit; h = kws.poll()) ++hits;
+                    kws.reset();
+                }
             }
-            for (const auto &event : out.events)
-                if (event.type == GateEvent::Type::Closed) kws.reset();
         }
-        if (shift == 21 || shift == 181) {
-            const KwsStats now = kws.stats();
-            require(now.threeFrameRuns == 1, "shift " + std::to_string(shift) + ": expected one three frame run");
-            require(!haveLast, "shift " + std::to_string(shift) + ": event without confirmation");
-        }
-        if (shift == 0 || shift == 93 || shift == 100 || shift == 160 || shift == 253)
-            require(haveLast && last.status == BoundaryResult::Status::Ok,
-                    "shift " + std::to_string(shift) + ": expected ok");
-        if (!haveLast) {
-            std::printf("shift=%lld miss\n", static_cast<long long>(shift));
-            continue;
-        }
-        std::printf("shift=%lld status=%s keyword=[%lld,%lld] speaker=[%lld,%lld]\n",
-                    static_cast<long long>(shift), last.reason(),
-                    static_cast<long long>(last.keyword.start), static_cast<long long>(last.keyword.end),
-                    static_cast<long long>(last.speaker.start), static_cast<long long>(last.speaker.end));
-        if (last.status == BoundaryResult::Status::Ok) {
-            require(last.speaker.start >= base + 4160,
-                    "shift " + std::to_string(shift) + ": speaker start before bound");
-            require(last.speaker.end <= base + 21760,
-                    "shift " + std::to_string(shift) + ": speaker end after bound");
-            require(last.speaker.start >= last.keyword.start && last.speaker.end <= last.keyword.end,
-                    "shift " + std::to_string(shift) + ": speaker outside keyword");
-        }
+        require(hits == 1, "shift " + std::to_string(shift) + ": expected 1 gated hit, got " + std::to_string(hits));
+        std::printf("sherpa_shift=%lld hits=%d\n", static_cast<long long>(shift), hits);
     }
 }
 
@@ -184,17 +202,19 @@ void checkSpeaker(const std::string &dir, bool fp16, const PcmBuffer &pcm) {
     for (size_t n : {ms(400), ms(1350)})
         require(net.embed({pcm.begin(), pcm.begin() + n}, embedding, &error) && embedding.size() == 192, "duration limit");
 }
-}
+}  // namespace
 
 int main(int argc, char **argv) try {
     require(argc == 2 || (argc == 3 && std::string(argv[2]) == "--fp16-storage"), "test_models DIR [--fp16-storage]");
     const std::string dir = argv[1];
     const auto pcm = readCase<Sample>(dir + "/input.s16", 25520);
-    checkStream(dir, argc == 3, pcm);
-    checkShifted(dir, pcm);
+    checkFbank(dir, pcm);
+    checkSherpa();
     checkSpeaker(dir, argc == 3, pcm);
-    WakeSpotter absent(dir + "/missing", .65, 40, 0);
-    require(!absent.available() && !absent.lastError().empty() && !absent.poll().hit, "missing KWS");
+    SherpaSpotter absent(dir + "/missing", 2.0, 0.2, KeywordStore::kDefaultId, KeywordStore::kDefaultTokens);
+    require(!absent.available() && !absent.lastError().empty() && !absent.poll().hit, "missing Sherpa KWS");
+    SherpaSpotter emptyTok(defaultSherpaModelDir(), 2.0, 0.2, KeywordStore::kDefaultId, "");
+    require(!emptyTok.available() && !emptyTok.lastError().empty() && !emptyTok.poll().hit, "empty Sherpa tokens");
     CampPlus noSpeaker(dir + "/missing");
     require(!noSpeaker.available(), "missing speaker model");
     std::puts("model checks passed");

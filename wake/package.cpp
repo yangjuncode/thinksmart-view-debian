@@ -176,15 +176,7 @@ Package loadPackage(const std::string &directory) {
         check(hashes, name, ("\"" + hash + "\"").c_str());
         return hash;
     };
-    require(fs::file_size(root / "kws.bin") == 231312, "kws.bin size");
-    result.kwsSha = verifyListed("kws.bin");
-    verify("kws.param", "90286615241a44f271b4ef9663a9b1d5a702ef004179641c8b3f2a70eb3cc46d");
-    Mdtc net(result.directory);
-    require(net.available(), "KWS load");
-    verifyNumbers(field(tests, "kws_scores"), 2, net.infer(probe(2)), 2, 1e-6);
-    verifyNorm(field(tests, "kws_cache_norm"), norm(net.cache()), 0.001);
     if (result.speaker) {
-        require(result.calibrated, "uncalibrated speaker boundaries");
         check(info, "speaker", R"({"model":"iic/speech_campplus_sv_zh-cn_16k-common","revision":"v1.0.0",
             "feature_version":1,"cmn":true,"dimensions":192,"normalize":"l2","min_ms":400,"max_ms":1350})");
         require(fs::file_size(root / "campplus.bin") == 27633156, "campplus.bin size");

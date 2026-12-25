@@ -463,9 +463,9 @@ msgstr "阈值与时序将恢复为模型默认值，已登记的声纹会保留
 msgid "Load"
 msgstr "载入"
 
-#: src/settings-voice.c:615
-msgid "Recommended values loaded. Tap Apply to save them."
-msgstr "已载入推荐值，点“应用”保存。"
+#: src/settings-voice.c
+msgid "Saved."
+msgstr "已保存。"
 
 #: src/settings-voice.c:1418
 msgid "Members"
@@ -576,8 +576,8 @@ msgid "Wake word packages"
 msgstr "唤醒词包"
 
 #: src/settings-voice.c
-msgid "Imported %s. Select it and press Apply to use it."
-msgstr "已导入 %s。请在列表中选择它，然后按“应用”。"
+msgid "Imported %s. Select it to use it."
+msgstr "已导入 %s。在列表中选择即可生效。"
 
 #: src/settings-voice.c
 msgid "Could not import the wake word."
@@ -608,8 +608,8 @@ msgid "The wake word cannot be imported right now."
 msgstr "当前无法导入唤醒词。"
 
 #: src/settings-voice.c
-msgid "This wake word needs family recognition and keeping the model in memory off. Turn them off and apply first."
-msgstr "该唤醒词要求关闭家庭识别与常驻内存。请先关闭这两项并应用。"
+msgid "This wake word needs family recognition and keeping the model in memory off. Turn them off first."
+msgstr "该唤醒词要求先关闭家庭识别与常驻内存。"
 
 #: src/settings-voice.c
 msgid "Wake word name unavailable"
@@ -666,3 +666,75 @@ msgstr "音量减"
 
 msgid "System volume"
 msgstr "系统音量"
+
+#: src/settings-voice.c
+msgid "Play sound when detected"
+msgstr "检测到唤醒词时播放提示音"
+
+#: src/settings-voice.c
+msgid "Debug wake word"
+msgstr "调试唤醒词"
+
+#: src/settings-voice.c
+msgid "Trigger threshold"
+msgstr "触发阈值"
+
+#: src/settings-voice.c
+msgid "Keyword boost score"
+msgstr "唤醒词加权"
+
+#: src/settings-voice.c
+msgid "Lower threshold or higher boost score makes waking easier; adjust if false triggers occur."
+msgstr "降低阈值或提高加权更容易唤醒；若出现误唤醒请适当调高阈值或降低加权。"
+
+#: src/settings-voice.c
+msgid "Manage wake words"
+msgstr "管理唤醒词"
+
+#: src/settings-voice.c
+msgid "New wake word"
+msgstr "新建唤醒词"
+
+#: src/settings-voice.c
+msgid "Pinyin (optional)"
+msgstr "拼音（可选）"
+
+#: src/settings-voice.c
+msgid "e.g. 小红小红"
+msgstr "例如：小红小红"
+
+#: src/settings-voice.c
+msgid "Leave empty to auto-generate"
+msgstr "留空则根据中文自动生成"
+
+#: src/settings-voice.c
+msgid "Supports Chinese auto-conversion or numbered pinyin (e.g. xiao3 hong2)."
+msgstr "支持中文自动转拼音，也可手动填写数字声调拼音（如 xiao3 hong2）。"
+
+#: src/settings-voice.c
+msgid "Enter a wake word first."
+msgstr "请先输入唤醒词。"
+
+#: src/settings-voice.c
+msgid "Could not load wake words."
+msgstr "无法加载唤醒词列表。"
+
+#: src/settings-voice.c
+msgid "Could not save the wake word."
+msgstr "无法保存唤醒词。"
+
+#: src/settings-voice.c
+msgid "Could not delete the wake word."
+msgstr "无法删除唤醒词。"
+
+#: src/settings-voice.c
+msgid "Deleted."
+msgstr "已删除。"
+
+#: src/settings-voice.c
+msgid "Save"
+msgstr "保存"
+
+#: src/settings-voice.c
+msgid "Close"
+msgstr "关闭"

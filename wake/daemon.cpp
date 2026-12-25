@@ -2,11 +2,13 @@
 #include "audio_capture.hpp"
 #include "bus.hpp"
 #include "config.hpp"
+#include "debug_recorder.hpp"
 #include "keyword_store.hpp"
 #include "models.hpp"
 #include "package.hpp"
 #include "pipeline.hpp"
 #include "settings.hpp"
+#include "sherpa_spotter.hpp"
 #include "speaker_store.hpp"
 #include "speaker_worker.hpp"
 
@@ -14,6 +16,7 @@
 #include <pipewire/pipewire.h>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <cstring>
 #include <cstdio>
 #include <filesystem>
@@ -34,18 +37,64 @@ std::string speakerVersion(const Package &source) {
 }
 constexpr uint32_t kSpeakerFeatureVersion = 1;
 
-bool calibrationMatches(const Package &pkg, const Config &cfg) {
-    if (cfg.keyword != KeywordStore::kBuiltinId) return false;
-    if (!pkg.calibrated) return false;
-    if (std::abs(cfg.threshold - pkg.threshold) > 1e-9) return false;
-    return cfg.confirmMs == pkg.confirmMs && cfg.dedupMs == pkg.dedupMs;
+constexpr char kSherpaModelVersion[] = "sherpa-zipformer-kws-3.3M";
+
+std::string ensureWakeChimeWav() {
+    const char *dir = g_get_user_runtime_dir();
+    std::string path = (dir && *dir ? std::string(dir) : std::string("/tmp")) + "/thinksmart-wake-chime-48k.wav";
+    struct stat st{};
+    if (::stat(path.c_str(), &st) == 0 && st.st_size > 44)
+        return path;
+    constexpr uint32_t sampleRate = 48000;
+    constexpr uint32_t channels = 2;
+    constexpr uint32_t tone1 = 4080;  // 85 ms @ 660 Hz
+    constexpr uint32_t tone2 = 4560;  // 95 ms @ 880 Hz
+    constexpr uint32_t total = tone1 + tone2;
+    constexpr uint32_t dataBytes = total * channels * 2;
+    std::vector<int16_t> pcm(total * channels, 0);
+    constexpr double pi = 3.14159265358979323846;
+    auto renderTone = [&](uint32_t start, uint32_t count, double freq) {
+        const uint32_t fadeIn = 480;
+        const uint32_t fadeOut = 960;
+        for (uint32_t i = 0; i < count; ++i) {
+            double env = 1.0;
+            if (i < fadeIn) env = 0.5 * (1.0 - std::cos(pi * i / fadeIn));
+            else if (i + fadeOut > count) env = 0.5 * (1.0 - std::cos(pi * (count - i) / fadeOut));
+            double s = 0.35 * env * std::sin(2.0 * pi * freq * i / sampleRate);
+            const auto sample = static_cast<int16_t>(std::lround(s * 32767.0));
+            const size_t idx = static_cast<size_t>(start + i) * channels;
+            pcm[idx] = sample;
+            pcm[idx + 1] = sample;
+        }
+    };
+    renderTone(0, tone1, 660.0);
+    renderTone(tone1, tone2, 880.0);
+    std::string tmp = path + ".tmp";
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) return {};
+    auto write32 = [&](uint32_t v) { char b[4] = {char(v), char(v >> 8), char(v >> 16), char(v >> 24)}; out.write(b, 4); };
+    auto write16 = [&](uint16_t v) { char b[2] = {char(v), char(v >> 8)}; out.write(b, 2); };
+    out.write("RIFF", 4); write32(36 + dataBytes);
+    out.write("WAVEfmt ", 8); write32(16); write16(1); write16(channels);
+    write32(sampleRate); write32(sampleRate * channels * 2); write16(channels * 2); write16(16);
+    out.write("data", 4); write32(dataBytes);
+    out.write(reinterpret_cast<const char *>(pcm.data()), static_cast<std::streamsize>(dataBytes));
+    out.close();
+    if (!out) return {};
+    if (::rename(tmp.c_str(), path.c_str()) != 0) {
+        ::unlink(tmp.c_str());
+        return {};
+    }
+    return path;
 }
 
-std::string calibrationHint(const Package &pkg) {
-    char buffer[160];
-    g_snprintf(buffer, sizeof(buffer), "speaker calibration requires threshold=%.2f, confirm_ms=%lld, dedup_ms=%lld",
-               pkg.threshold, static_cast<long long>(pkg.confirmMs), static_cast<long long>(pkg.dedupMs));
-    return buffer;
+void playWakeChime() {
+    const std::string path = ensureWakeChimeWav();
+    if (path.empty()) return;
+    char *argv[] = {const_cast<char *>("pw-play"), const_cast<char *>(path.c_str()), nullptr};
+    g_spawn_async(nullptr, argv, nullptr,
+                  static_cast<GSpawnFlags>(G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL),
+                  nullptr, nullptr, nullptr, nullptr);
 }
 
 constexpr size_t kSpeakerDimensions = 192;
@@ -81,10 +130,12 @@ SpeakerConfig speakerConfigOf(const Config &config) {
 }
 
 bool sameExceptEnabled(const Config &a, const Config &b) {
-    return a.keyword == b.keyword && a.vadMode == b.vadMode && a.speakerMode == b.speakerMode &&
-           a.rejectUnknownWake == b.rejectUnknownWake && a.speakerPreload == b.speakerPreload &&
-           a.threshold == b.threshold && a.confirmMs == b.confirmMs && a.dedupMs == b.dedupMs &&
-           a.gateThresholdDbfs == b.gateThresholdDbfs && a.preRollMs == b.preRollMs &&
+    return a.keyword == b.keyword && a.vadMode == b.vadMode &&
+           a.speakerMode == b.speakerMode && a.rejectUnknownWake == b.rejectUnknownWake &&
+           a.speakerPreload == b.speakerPreload && a.wakeSound == b.wakeSound && a.debugWake == b.debugWake &&
+           a.sherpaKeywordsScore == b.sherpaKeywordsScore &&
+           a.sherpaKeywordsThreshold == b.sherpaKeywordsThreshold &&
+           a.dedupMs == b.dedupMs && a.gateThresholdDbfs == b.gateThresholdDbfs && a.preRollMs == b.preRollMs &&
            a.holdMs == b.holdMs && a.speakerThreshold == b.speakerThreshold &&
            a.ambiguityGap == b.ambiguityGap && a.minKeywordMs == b.minKeywordMs &&
            a.maxKeywordMs == b.maxKeywordMs && a.minVoicedMs == b.minVoicedMs;
@@ -111,7 +162,7 @@ struct Daemon {
     std::string modelsDirectory;
     std::string speakerDirectory;
     std::string configError, modelError, reloadError, speakerError, keywordError;
-    std::string keywordDirectory;
+    std::string keywordFile;
     std::unique_ptr<KeywordStore> keywords;
     std::unique_ptr<SpeakerStore> speakers;
     std::shared_ptr<SpeakerEngine> preloaded;
@@ -123,11 +174,13 @@ struct Daemon {
     uint64_t generation = 0;
     SampleIndex position = 0;
     std::string previous;
+    std::unique_ptr<DebugRecorder> debugRecorder = std::make_unique<DebugRecorder>();
     std::unique_ptr<AudioCapture> capture;
     struct Event {
         uint64_t generation;
         const char *signal;
         GVariant *payload;
+        bool chime = false;
     };
     std::vector<Event> pending;
     guint idle = 0;
@@ -138,6 +191,7 @@ struct Daemon {
     std::string pendingEventId;
     bool enrollingActive = false;
     bool enrollingFull = false;
+    bool missingKeywordConfig = false;
     std::string promptReason;
     bool promptPending = false;
     struct Enrollment {
@@ -161,7 +215,7 @@ struct Daemon {
         : bus(connection), store(file), modelsDirectory(models) {
         const auto absoluteConfig = fs::absolute(file);
         speakerDirectory = absoluteConfig.parent_path().string();
-        keywordDirectory = speakerDirectory + "/keywords";
+        keywordFile = speakerDirectory + "/keywords.json";
         Config raw;
         bool rawOk = true;
         try {
@@ -179,34 +233,24 @@ struct Daemon {
             raw = {};
             rawOk = false;
         }
+        try {
+            keywords = std::make_unique<KeywordStore>(keywordFile);
+            keywords->load();
+            if (!keywords->error().empty()) keywordError = keywords->error();
+        } catch (const std::exception &ex) {
+            keywordError = ex.what();
+            keywords.reset();
+        }
         bool packageLoaded = false;
         try {
             package = loadPackage(models);
             packageLoaded = true;
         } catch (const std::exception &ex) {
-            modelError = ex.what();
-        }
-        if (packageLoaded) {
-            try {
-                std::vector<uint8_t> param;
-                if (!readParam(package.directory + "/kws.param", param)) throw std::runtime_error(
-                    "cannot read the built-in keyword graph");
-                keywords = std::make_unique<KeywordStore>(keywordDirectory, param, package.kwsSha);
-                if (!keywords->error().empty()) {
-                    keywordError = keywords->error();
-                    keywords.reset();
-                } else {
-                    keywords->rescan();
-                }
-            } catch (const std::exception &ex) {
-                keywordError = ex.what();
-                keywords.reset();
-            }
+            speakerError = ex.what();
         }
         if (packageLoaded && package.speaker) {
             try {
-                PreparedSpeaker prepared =
-                    prepareSpeaker(package, raw, raw.speakerPreload && calibrationMatches(package, raw), true);
+                PreparedSpeaker prepared = prepareSpeaker(package, raw, raw.speakerPreload, true);
                 speakers = std::move(prepared.store);
                 preloaded = std::move(prepared.preloaded);
                 speakerBackendReady = true;
@@ -219,25 +263,34 @@ struct Daemon {
             }
         }
         if (rawOk) {
-            if (raw.keyword.size() == 27 && raw.keyword.compare(0, 3, "kw-") == 0 &&
-                raw.keyword.find_first_not_of("0123456789abcdef", 3) == std::string::npos)
-                config.keyword = raw.keyword;
-            GVariantBuilder emptyBuilder;
-            g_variant_builder_init(&emptyBuilder, G_VARIANT_TYPE_VARDICT);
-            GVariant *empty = g_variant_ref_sink(g_variant_new("(a{sv})", &emptyBuilder));
-            GVariant *bare = g_variant_get_child_value(empty, 0);
-            try {
-                config = patchedConfig(raw, bare, true, true, allowedKeywords());
-            } catch (const std::exception &ex) {
-                configError = ex.what();
-                config = {};
+            if (keywords && !keywords->find(raw.keyword)) {
+                config = raw;
+                missingKeywordConfig = true;
+                if (raw.keyword.rfind("kw-", 0) == 0) {
+                    configError = "Legacy wake word '" + raw.keyword +
+                                  "' is missing from keywords.json; please re-add or select a wake word in Voice settings";
+                } else {
+                    configError = "Configured wake word '" + raw.keyword +
+                                  "' is missing from keywords.json; please select a valid wake word";
+                }
+            } else {
+                GVariantBuilder emptyBuilder;
+                g_variant_builder_init(&emptyBuilder, G_VARIANT_TYPE_VARDICT);
+                GVariant *empty = g_variant_ref_sink(g_variant_new("(a{sv})", &emptyBuilder));
+                GVariant *bare = g_variant_get_child_value(empty, 0);
+                try {
+                    config = patchedConfig(raw, bare, true, true, allowedKeywords());
+                } catch (const std::exception &ex) {
+                    configError = ex.what();
+                    config = {};
+                }
+                g_variant_unref(bare);
+                g_variant_unref(empty);
             }
-            g_variant_unref(bare);
-            g_variant_unref(empty);
         }
-        if (packageLoaded) {
+        if (!missingKeywordConfig) {
             try {
-                pipeline = makePipeline(package, effectiveConfig(config));
+                pipeline = makePipeline(effectiveConfig(config));
             } catch (const std::exception &ex) {
                 pipeline.reset();
                 modelError = ex.what();
@@ -263,6 +316,7 @@ struct Daemon {
             pipeline->feed({position, pcm, size});
             position += static_cast<SampleIndex>(size);
         });
+        if (config.debugWake && debugRecorder) debugRecorder->ensureDir();
         capture->setEnabled(readyToListen());
     }
 
@@ -276,30 +330,16 @@ struct Daemon {
         for (auto &event : pending) g_variant_unref(event.payload);
     }
 
-    static bool readParam(const std::string &path, std::vector<uint8_t> &out) {
-        struct stat st{};
-        if (lstat(path.c_str(), &st) < 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size <= 0 ||
-            st.st_size > 262144)
-            return false;
-        std::ifstream in(path, std::ios::binary);
-        if (!in) return false;
-        out.assign(static_cast<size_t>(st.st_size), 0);
-        in.read(reinterpret_cast<char *>(out.data()), static_cast<std::streamsize>(out.size()));
-        return in.gcount() == static_cast<std::streamsize>(out.size());
-    }
-
     std::string keywordVersion() const {
-        if (config.keyword == KeywordStore::kBuiltinId) return package.version;
-        const auto *entry = keywords ? keywords->find(config.keyword) : nullptr;
-        return entry ? entry->version : std::string();
+        return kSherpaModelVersion;
     }
 
-    bool calibrated(const Config &cfg) const {
-        return calibrationMatches(package, cfg);
+    bool calibrated(const Config &) const {
+        return true;
     }
 
-    bool speakerAvailable(const Config &cfg) const {
-        return speakerBackendReady && calibrated(cfg);
+    bool speakerAvailable(const Config &) const {
+        return speakerBackendReady;
     }
 
     std::string strictBlocked(const Config &cfg) const {
@@ -407,13 +447,16 @@ struct Daemon {
         Dict fields;
         fields.text("event_id", event.eventId);
         fields.text("keyword", event.keyword);
-        fields.add("keyword_score", g_variant_new_double(event.keywordScore));
+        fields.flag("keyword_score_available", event.hasKeywordScore);
+        if (event.hasKeywordScore) fields.add("keyword_score", g_variant_new_double(event.keywordScore));
         fields.add("ts_ms", g_variant_new_int64(event.timestampMs));
         fields.count("stream_generation", generation);
         if (event.hasKeywordEnd) fields.add("keyword_end_sample", g_variant_new_int64(event.keywordEndSample));
+        bool chime = false;
         if constexpr (std::is_same_v<T, WakeDetected>) {
             fields.text("status", event.status);
             fields.flag("accepted", event.accepted);
+            chime = event.accepted;
             if (event.status == "matched") {
                 fields.text("speaker_id", event.speakerId);
                 fields.text("speaker_name", event.speakerName);
@@ -423,7 +466,7 @@ struct Daemon {
                 fields.add("second_score", g_variant_new_double(event.secondScore));
             }
         }
-        pending.push_back({generation, signal, g_variant_ref_sink(fields.finish())});
+        pending.push_back({generation, signal, g_variant_ref_sink(fields.finish()), chime});
         if (!idle) idle = g_idle_add([](gpointer data) -> gboolean {
             auto &self = *static_cast<Daemon *>(data);
             std::vector<Event> events;
@@ -434,7 +477,10 @@ struct Daemon {
             }
             for (auto &item : events) {
                 const auto current = self.capture->status();
-                if (current.listening && item.generation == current.generation) self.emit(item.signal, item.payload);
+                if (current.listening && item.generation == current.generation) {
+                    self.emit(item.signal, item.payload);
+                    if (item.chime && self.config.wakeSound) playWakeChime();
+                }
                 g_variant_unref(item.payload);
             }
             return G_SOURCE_REMOVE;
@@ -451,7 +497,8 @@ struct Daemon {
         result.flag("Connected", current.connected);
         result.flag("Listening", current.listening && ready);
         result.flag("ModelAvailable", ready);
-        result.flag("Calibrated", calibrated(config));
+        result.flag("Calibrated", true);
+        result.text("KwsEngine", "sherpa");
         result.text("ModelVersion", keywordVersion());
         const char *words[] = {config.keyword.c_str(), nullptr};
         result.add("ActiveKeywords", g_variant_new_strv(words, ready ? 1 : 0));
@@ -518,22 +565,14 @@ struct Daemon {
         g_variant_unref(info);
     }
 
-    std::unique_ptr<Pipeline> makePipeline(const Package &source, const Config &values,
-                                           const KeywordStore *catalog = nullptr) {
-        const auto &id = values.keyword;
-        std::string directory = source.directory;
-        auto offset = calibrationMatches(source, values) ? source.offsetMs : 0;
-        if (id != KeywordStore::kBuiltinId) {
-            if (!catalog) catalog = keywords.get();
-            if (!catalog) throw std::runtime_error("keyword packages unavailable");
-            std::string error;
-            if (!catalog->verify(id, &error)) throw std::runtime_error(error);
-            directory = catalog->find(id)->directory;
-            offset = 0;
-        }
-        const auto &version = id == KeywordStore::kBuiltinId ? source.version : catalog->find(id)->version;
-        auto spotter = std::make_shared<WakeSpotter>(directory, values.threshold, values.confirmMs, offset, false, id,
-                                                     version);
+    std::unique_ptr<Pipeline> makePipeline(const Config &values, const KeywordStore *catalog = nullptr,
+                                           const std::string *overrideTokens = nullptr) {
+        const KeywordStore *cat = catalog ? catalog : keywords.get();
+        const std::string tokens = overrideTokens
+                                       ? *overrideTokens
+                                       : (cat ? cat->tokens(values.keyword) : std::string(KeywordStore::kDefaultTokens));
+        auto spotter = std::make_shared<SherpaSpotter>(defaultSherpaModelDir(), values.sherpaKeywordsScore,
+                                                       values.sherpaKeywordsThreshold, values.keyword, tokens);
         if (!spotter->available()) throw std::runtime_error(spotter->lastError());
         Pipeline::Callbacks callbacks;
         callbacks.onCandidate = [this](const WakeCandidate &event) { enqueue("WakeCandidate", event); };
@@ -575,6 +614,9 @@ struct Daemon {
                     return G_SOURCE_REMOVE;
                 }, this);
             }
+        };
+        callbacks.onDebugSegment = [this](DebugSegment &&segment) {
+            if (debugRecorder) debugRecorder->enqueue(std::move(segment));
         };
         return std::make_unique<Pipeline>(std::static_pointer_cast<KeywordSpotter>(spotter), std::move(callbacks),
                                           values);
@@ -767,31 +809,32 @@ struct Daemon {
             clearJobsLocked();
         }
         config = next;
+        if (config.debugWake && debugRecorder) debugRecorder->ensureDir();
         if (captureChange) capture->setEnabled(readyToListen());
         emit("ConfigChanged", settings(config));
         notify();
     }
 
     void transaction(GVariant *patch) {
-        if (!configError.empty()) throw std::runtime_error(configError);
+        if (!configError.empty() && !missingKeywordConfig) throw std::runtime_error(configError);
         const Config next = patchedConfig(config, patch, true, true, allowedKeywords());
         const bool onlyDisable = !next.enabled && sameExceptEnabled(config, next);
         const bool hasTemplate = hasKeywordTemplate(speakers.get(), next.keyword);
         if (!onlyDisable) {
             const bool needsSpeaker = next.speakerMode == "on" || next.rejectUnknownWake;
-            if (needsSpeaker && !speakerAvailable(next)) {
-                if (package.calibrated && !calibrationMatches(package, next))
-                    throw std::runtime_error(calibrationHint(package));
+            if (needsSpeaker && !speakerAvailable(next))
                 throw std::runtime_error("speaker model unavailable");
-            }
             if (next.rejectUnknownWake && !hasTemplate)
                 throw std::runtime_error("reject_unknown_wake requires an enrolled speaker");
         }
-        const bool decode = config.threshold != next.threshold || config.confirmMs != next.confirmMs ||
-                            config.dedupMs != next.dedupMs;
+        const bool sherpaDecode = config.sherpaKeywordsScore != next.sherpaKeywordsScore ||
+                                  config.sherpaKeywordsThreshold != next.sherpaKeywordsThreshold;
+        const bool decode = config.dedupMs != next.dedupMs || sherpaDecode;
         const bool keywordChange = config.keyword != next.keyword;
+        const bool recoveringKeyword = missingKeywordConfig;
         const bool blockedChange = strictBlocked(config) != strictBlocked(next);
-        const bool captureChange = decode || keywordChange || blockedChange || config.enabled != next.enabled ||
+        const bool captureChange = decode || keywordChange || recoveringKeyword || blockedChange ||
+                                   config.enabled != next.enabled ||
                                    config.gateThresholdDbfs != next.gateThresholdDbfs ||
                                    config.preRollMs != next.preRollMs || config.holdMs != next.holdMs ||
                                    config.minKeywordMs != next.minKeywordMs ||
@@ -800,20 +843,20 @@ struct Daemon {
         const bool anyChange = captureChange || config.keyword != next.keyword || config.vadMode != next.vadMode ||
                                config.speakerMode != next.speakerMode ||
                                config.speakerPreload != next.speakerPreload ||
+                               config.wakeSound != next.wakeSound ||
+                               config.debugWake != next.debugWake ||
                                config.rejectUnknownWake != next.rejectUnknownWake ||
                                config.dedupMs != next.dedupMs || config.speakerThreshold != next.speakerThreshold ||
                                config.ambiguityGap != next.ambiguityGap;
         if (!anyChange) return;
         if (enroll.active && !(config.enabled && onlyDisable))
             throw std::runtime_error("enrollment in progress");
-        if (next.enabled && !keywordChange && (!pipeline || !modelError.empty()))
+        if (next.enabled && !keywordChange && !recoveringKeyword && (!pipeline || !modelError.empty()))
             throw std::runtime_error("KWS unavailable");
 
         std::unique_ptr<Pipeline> prepared;
-        if (keywordChange || (decode && pipeline)) {
-            auto verified = loadPackage(package.directory);
-            if (verified.version != package.version) throw std::runtime_error("Active model changed");
-            prepared = makePipeline(verified, effectiveConfig(next));
+        if (keywordChange || recoveringKeyword || (decode && pipeline)) {
+            prepared = makePipeline(effectiveConfig(next));
         }
         std::shared_ptr<SpeakerEngine> nextPreloaded = preloaded;
         if (speakerBackendReady && !onlyDisable) {
@@ -826,9 +869,14 @@ struct Daemon {
             throw std::runtime_error("Missing configuration");
         if (!store.save(next, &error)) throw std::runtime_error(error.empty() ? "Missing configuration" : error);
 
+        if (recoveringKeyword) {
+            missingKeywordConfig = false;
+            configError.clear();
+        }
         if (prepared) modelError.clear();
         if (enroll.active && !next.enabled) finishEnrollment("disabled", true);
-        applyPrepared(next, std::move(prepared), decode || keywordChange, captureChange, nextPreloaded);
+        applyPrepared(next, std::move(prepared), decode || keywordChange || recoveringKeyword, captureChange,
+                      nextPreloaded);
     }
 
     void reload() {
@@ -837,35 +885,33 @@ struct Daemon {
         std::unique_ptr<Pipeline> prepared;
         std::shared_ptr<SpeakerEngine> nextPreloaded;
         std::unique_ptr<KeywordStore> rebuilt;
+        std::string nextSpeakerError;
+        bool backend = false;
         try {
-            next = loadPackage(modelsDirectory);
-            bool backend = false;
-            if (next.speaker) {
-                preparedSpeaker =
-                    prepareSpeaker(next, config, config.speakerPreload && calibrationMatches(next, config));
-                backend = true;
+            rebuilt = std::make_unique<KeywordStore>(keywordFile);
+            rebuilt->load();
+            if (!rebuilt->error().empty()) throw std::runtime_error(rebuilt->error());
+            if (!rebuilt->find(config.keyword))
+                throw std::runtime_error("active wake word '" + config.keyword + "' not found in keywords.json");
+            try {
+                next = loadPackage(modelsDirectory);
+                if (next.speaker) {
+                    preparedSpeaker = prepareSpeaker(next, config, config.speakerPreload);
+                    backend = true;
+                }
+            } catch (const std::exception &ex) {
+                nextSpeakerError = ex.what();
             }
-            const bool calibratedNext = calibrationMatches(next, config) && backend;
             const bool needsSpeaker = config.speakerMode == "on" || config.rejectUnknownWake;
-            if (needsSpeaker && !calibratedNext) throw std::runtime_error("speaker model unavailable");
+            if (needsSpeaker && !backend) throw std::runtime_error("speaker model unavailable");
             if (config.rejectUnknownWake &&
                 !hasKeywordTemplate(preparedSpeaker.store.get(), config.keyword))
                 throw std::runtime_error("reject_unknown_wake requires an enrolled speaker");
-            {
-                std::vector<uint8_t> param;
-                if (!readParam(next.directory + "/kws.param", param))
-                    throw std::runtime_error("cannot read the built-in keyword graph");
-                rebuilt = std::make_unique<KeywordStore>(keywordDirectory, param, next.kwsSha);
-                if (!rebuilt->error().empty()) throw std::runtime_error(rebuilt->error());
-                rebuilt->rescan();
-                if (!rebuilt->usable(config.keyword))
-                    throw std::runtime_error("Active keyword package is unusable: " + config.keyword);
-            }
             Config effective = config;
-            const bool hasTemplate = hasKeywordTemplate(preparedSpeaker.store.get(), config.keyword);
-            if (!(calibratedNext && config.speakerMode == "on" && hasTemplate)) effective.speakerMode = "off";
-            prepared = makePipeline(next, effective, rebuilt.get());
-            if (config.speakerPreload && calibratedNext) nextPreloaded = preparedSpeaker.preloaded;
+            const bool hasTemplate = hasKeywordTemplate(preparedSpeaker.store.get(), effective.keyword);
+            if (!(backend && config.speakerMode == "on" && hasTemplate)) effective.speakerMode = "off";
+            prepared = makePipeline(effective, rebuilt.get());
+            if (config.speakerPreload && backend) nextPreloaded = preparedSpeaker.preloaded;
         } catch (const std::exception &ex) {
             reloadError = ex.what();
             throw;
@@ -875,6 +921,10 @@ struct Daemon {
         package = next;
         keywords = std::move(rebuilt);
         keywordError.clear();
+        if (missingKeywordConfig) {
+            missingKeywordConfig = false;
+            configError.clear();
+        }
         if (preparedSpeaker.store) {
             speakers = std::move(preparedSpeaker.store);
             speakerBackendReady = true;
@@ -882,7 +932,7 @@ struct Daemon {
         } else {
             speakers.reset();
             speakerBackendReady = false;
-            speakerError.clear();
+            speakerError = nextSpeakerError;
         }
         preloaded = nextPreloaded;
         modelError.clear();
@@ -899,51 +949,111 @@ struct Daemon {
         notify();
     }
 
-    GVariant *importKeyword(GVariant *args) {
-        if (!keywords || !keywords->error().empty())
-            throw std::runtime_error(keywords ? keywords->error() : "keyword packages unavailable");
-        GVariant *raw = g_variant_get_child_value(args, 0);
-        gsize size = 0;
-        const auto *data = static_cast<const uint8_t *>(g_variant_get_fixed_array(raw, &size, 1));
-        if (size == 0 || size > KeywordStore::kMaxBytes) {
-            g_variant_unref(raw);
-            throw std::runtime_error("keyword package is empty or too large");
+    GVariant *listKeywords() const {
+        GVariantBuilder list;
+        g_variant_builder_init(&list, G_VARIANT_TYPE("aa{sv}"));
+        if (keywords) {
+            for (const auto &entry : keywords->entries()) {
+                GVariantBuilder fields;
+                g_variant_builder_init(&fields, G_VARIANT_TYPE_VARDICT);
+                g_variant_builder_add(&fields, "{sv}", "Id", g_variant_new_string(entry.id.c_str()));
+                g_variant_builder_add(&fields, "{sv}", "Label", g_variant_new_string(entry.label.c_str()));
+                g_variant_builder_add(&fields, "{sv}", "Tokens", g_variant_new_string(entry.tokens.c_str()));
+                g_variant_builder_add(&list, "a{sv}", &fields);
+            }
         }
-        std::vector<uint8_t> bytes(data, data + size);
-        g_variant_unref(raw);
-        KeywordPackage imported;
+        GVariantBuilder reply;
+        g_variant_builder_init(&reply, G_VARIANT_TYPE("(aa{sv})"));
+        g_variant_builder_add_value(&reply, g_variant_builder_end(&list));
+        return g_variant_builder_end(&reply);
+    }
+
+    GVariant *saveKeyword(const std::string &id, const std::string &label, const std::string &rawTokens) {
+        if (enroll.active) throw std::runtime_error("enrollment in progress");
+        if (!keywords) throw std::runtime_error("keyword store unavailable");
+        std::vector<KeywordEntry> nextEntries;
+        KeywordEntry saved;
         std::string error;
-        if (!keywords->import(bytes, imported, &error))
-            throw std::runtime_error(error.empty() ? "cannot import the keyword package" : error);
+        if (!keywords->prepareSave(id, label, rawTokens, nextEntries, saved, &error))
+            throw std::runtime_error(error.empty() ? "cannot save wake word" : error);
+        std::unique_ptr<Pipeline> prepared;
+        if (saved.id == config.keyword) {
+            prepared = makePipeline(effectiveConfig(config), nullptr, &saved.tokens);
+        }
+        if (!keywords->commit(std::move(nextEntries), &error))
+            throw std::runtime_error(error.empty() ? "cannot save wake word" : error);
+        keywordError.clear();
+        if (prepared) {
+            capture->setEnabled(false);
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                pipeline = std::move(prepared);
+                pipeline->breakStream();
+                clearJobsLocked();
+            }
+            modelError.clear();
+            capture->setEnabled(readyToListen());
+        }
+        notify();
         Dict values;
-        values.add("Keyword", g_variant_new_string(imported.id.c_str()));
-        values.add("Label", g_variant_new_string(imported.label.c_str()));
+        values.text("Id", saved.id);
+        values.text("Label", saved.label);
+        values.text("Tokens", saved.tokens);
         return values.finish();
     }
 
+    GVariant *deleteKeyword(const std::string &id) {
+        if (enroll.active) throw std::runtime_error("enrollment in progress");
+        if (!keywords) throw std::runtime_error("keyword store unavailable");
+        std::vector<KeywordEntry> nextEntries;
+        std::string error;
+        if (!keywords->prepareDelete(id, nextEntries, &error))
+            throw std::runtime_error(error.empty() ? "cannot delete wake word" : error);
+        if (id == config.keyword) {
+            Config next = config;
+            next.keyword = nextEntries.front().id;
+            if (next.rejectUnknownWake && !hasKeywordTemplate(speakers.get(), next.keyword))
+                throw std::runtime_error(
+                    "cannot delete active wake word while reject_unknown_wake is enabled; "
+                    "switch to an enrolled wake word or disable reject_unknown_wake first");
+            auto prepared = makePipeline(effectiveConfig(next), nullptr, &nextEntries.front().tokens);
+            const auto previousEntries = keywords->entries();
+            if (!keywords->commit(std::move(nextEntries), &error))
+                throw std::runtime_error(error.empty() ? "cannot delete wake word" : error);
+            std::string saveErr;
+            if (!store.save(next, &saveErr)) {
+                std::string rollbackErr;
+                keywords->commit(previousEntries, &rollbackErr);
+                throw std::runtime_error(saveErr.empty() ? "cannot save configuration" : saveErr);
+            }
+            keywordError.clear();
+            applyPrepared(next, std::move(prepared), true, true, preloaded);
+        } else {
+            if (!keywords->commit(std::move(nextEntries), &error))
+                throw std::runtime_error(error.empty() ? "cannot delete wake word" : error);
+            keywordError.clear();
+            notify();
+        }
+        return g_variant_new("(b)", TRUE);
+    }
+
     std::vector<std::string> allowedKeywords() const {
-        auto result = keywords ? keywords->ids() : std::vector<std::string>{KeywordStore::kBuiltinId};
-        if (config.keyword != KeywordStore::kBuiltinId && (!keywords || !keywords->find(config.keyword)))
-            result.push_back(config.keyword);
+        auto result = keywords ? keywords->ids() : std::vector<std::string>{KeywordStore::kDefaultId};
+        if (result.empty()) result.push_back(KeywordStore::kDefaultId);
         return result;
     }
 
     std::vector<std::pair<std::string, std::string>> keywordLabels() const {
-        std::vector<std::pair<std::string, std::string>> result;
-        result.emplace_back(KeywordStore::kBuiltinId, KeywordStore::kBuiltinLabel);
-        if (keywords)
-            for (const auto &entry : keywords->packages()) result.emplace_back(entry.id, entry.label);
-        return result;
+        if (keywords) return keywords->labels();
+        return {{KeywordStore::kDefaultId, KeywordStore::kDefaultLabel}};
     }
 
     GVariant *capabilitiesOf() const {
-        const bool builtin = config.keyword == KeywordStore::kBuiltinId;
         Package advertised = package;
-        advertised.speaker = builtin && speakerAvailable(config);
-        advertised.calibrated = calibrated(config);
-        if (!builtin && !keywordVersion().empty()) advertised.version = keywordVersion();
-        return capabilities(advertised, allowedKeywords(), keywordLabels(),
-                            keywords && keywords->error().empty());
+        advertised.speaker = speakerAvailable(config);
+        advertised.calibrated = true;
+        advertised.version = keywordVersion();
+        return capabilities(advertised, allowedKeywords(), keywordLabels());
     }
 
     GVariant *startEnroll(const std::string &sender, const std::string &id, const std::string &name,
@@ -954,8 +1064,6 @@ struct Daemon {
         if (!speakerAvailable(config) || !speakers)
             throw std::runtime_error(speakerError.empty() ? "speaker model unavailable" : speakerError);
         if (keyword != config.keyword) throw std::runtime_error("keyword does not match active keyword");
-        if (config.keyword != KeywordStore::kBuiltinId)
-            throw std::runtime_error("enrollment needs the built-in keyword");
         if (samples < 5 || samples > 8) throw std::runtime_error("samples must be between 5 and 8");
         if (enroll.active || speakers->pending()) throw std::runtime_error("enrollment already active");
         std::string error;
@@ -1080,7 +1188,19 @@ struct Daemon {
         if (!strcmp(method, "CommitEnroll")) return commitEnroll(sender);
         if (!strcmp(method, "CancelEnroll")) return cancelEnroll(sender);
         if (!strcmp(method, "ListSpeakers")) return listSpeakers();
-        if (!strcmp(method, "ImportKeyword")) return importKeyword(args);
+        if (!strcmp(method, "ListKeywords")) return listKeywords();
+        if (!strcmp(method, "SaveKeyword")) {
+            const char *id = nullptr;
+            const char *label = nullptr;
+            const char *tokens = nullptr;
+            g_variant_get(args, "(&s&s&s)", &id, &label, &tokens);
+            return saveKeyword(id ? id : "", label ? label : "", tokens ? tokens : "");
+        }
+        if (!strcmp(method, "DeleteKeyword")) {
+            const char *id = nullptr;
+            g_variant_get(args, "(&s)", &id);
+            return deleteKeyword(id ? id : "");
+        }
         if (!strcmp(method, "DeleteSpeaker")) {
             const char *id = nullptr;
             g_variant_get(args, "(&s)", &id);
@@ -1130,7 +1250,14 @@ int main(int argc, char **argv) try {
 #ifdef WAKE_TEST_ALLOW_EUID
         throw std::runtime_error("--verify-package is not available in the test build");
 #else
-        printf("%s\n", loadPackage(argv[2]).version.c_str());
+        const auto pkg = loadPackage(argv[2]);
+        const Config defaults{};
+        SherpaSpotter spotter(defaultSherpaModelDir(), defaults.sherpaKeywordsScore,
+                              defaults.sherpaKeywordsThreshold, KeywordStore::kDefaultId,
+                              KeywordStore::kDefaultTokens);
+        if (!spotter.available())
+            throw std::runtime_error("Sherpa KWS verification failed: " + spotter.lastError());
+        printf("%s\n", pkg.version.c_str());
         return 0;
 #endif
     }

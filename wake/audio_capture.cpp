@@ -319,7 +319,7 @@ struct AudioCapture::Impl : std::enable_shared_from_this<AudioCapture::Impl> {
                 return;
             }
             lastSamples = snapshot.samples;
-            lastDropped = snapshot.dropped;
+            lastDropped = snapshot.ringOverflows;
             overflowTicks = 0;
             lastSampleAt = now;
             return;
@@ -333,8 +333,8 @@ struct AudioCapture::Impl : std::enable_shared_from_this<AudioCapture::Impl> {
             lastSampleAt = now;
             backoffMs = 0;
         }
-        overflowTicks = snapshot.dropped != lastDropped ? overflowTicks + 1 : 0;
-        lastDropped = snapshot.dropped;
+        overflowTicks = snapshot.ringOverflows != lastDropped ? overflowTicks + 1 : 0;
+        lastDropped = snapshot.ringOverflows;
         if (overflowTicks >= 2 || now - lastSampleAt > kStallMs * 1000)
             failed(now, overflowTicks >= 2 ? "Repeated capture gaps" : "Capture stalled");
     }
@@ -497,16 +497,16 @@ void AudioCapture::Impl::Session::onProcess(void *data) {
             void *meta = spa_buffer_find_meta_data(spa, SPA_META_Header, sizeof(spa_meta_header));
             if (meta) {
                 const auto *info = static_cast<const spa_meta_header *>(meta);
-                header = info->flags & (SPA_META_HEADER_FLAG_DISCONT | SPA_META_HEADER_FLAG_CORRUPTED |
-                                        SPA_META_HEADER_FLAG_GAP);
+                header = info->flags & (SPA_META_HEADER_FLAG_CORRUPTED | SPA_META_HEADER_FLAG_GAP);
             }
         }
         const bool corrupted = chunk.chunk && (chunk.chunk->flags & SPA_CHUNK_FLAG_CORRUPTED);
-        if (!size && chunk.chunk && !header && !corrupted) {
+        const bool empty = chunk.chunk && (chunk.chunk->flags & SPA_CHUNK_FLAG_EMPTY);
+        if ((!size || empty) && chunk.chunk && !header && !corrupted) {
             pw_stream_queue_buffer(self->stream, buffer);
             return;
         }
-        if (size && !header && !corrupted && !(chunk.chunk->flags & SPA_CHUNK_FLAG_EMPTY) &&
+        if (size && !header && !corrupted && !empty &&
             chunk.data && (offset % sizeof(Sample)) == 0 &&
                    (size % sizeof(Sample)) == 0 && offset <= chunk.maxsize && size <= chunk.maxsize - offset &&
                    stride == sizeof(Sample)) {

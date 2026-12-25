@@ -51,10 +51,10 @@ struct Range {
 };
 
 Range rangeOf(const char *key) {
-    if (!std::strcmp(key, "threshold")) return {"d", 0.1, 0.99, 0.01};
+    if (!std::strcmp(key, "sherpa_keywords_score")) return {"d", 0.1, 5.0, 0.1};
+    if (!std::strcmp(key, "sherpa_keywords_threshold")) return {"d", 0.05, 0.99, 0.01};
     if (!std::strcmp(key, "speaker_threshold")) return {"d", 0.1, 0.99, 0.01};
     if (!std::strcmp(key, "ambiguity_gap")) return {"d", 0.0, 0.5, 0.01};
-    if (!std::strcmp(key, "confirm_ms")) return {"x", 0.0, 500.0, 1.0};
     if (!std::strcmp(key, "dedup_ms")) return {"x", 0.0, 30000.0, 1.0};
     if (!std::strcmp(key, "gate_threshold_dbfs")) return {"x", -96.0, 0.0, 1.0};
     if (!std::strcmp(key, "pre_roll_ms")) return {"x", 0.0, 1000.0, 1.0};
@@ -64,10 +64,11 @@ Range rangeOf(const char *key) {
     if (!std::strcmp(key, "min_voiced_ms")) return {"x", 100.0, 3000.0, 1.0};
     if (!std::strcmp(key, "enabled")) return {"b", 0.0, 0.0, 0.0};
     if (!std::strcmp(key, "speaker_preload")) return {"b", 0.0, 0.0, 0.0};
+    if (!std::strcmp(key, "wake_sound")) return {"b", 0.0, 0.0, 0.0};
+    if (!std::strcmp(key, "debug_wake")) return {"b", 0.0, 0.0, 0.0};
     if (!std::strcmp(key, "reject_unknown_wake")) return {"b", 0.0, 0.0, 0.0};
     return {"s", 0.0, 0.0, 0.0};
 }
-
 
 void validate(const Config &config, bool speakerAvailable, bool enrolled,
               const std::vector<std::string> &keywords) {
@@ -143,27 +144,24 @@ Config patchedConfig(const Config &base, GVariant *patch, bool speakerAvailable,
 }
 
 GVariant *capabilities(const Package &package, const std::vector<std::string> &keywords,
-                       const std::vector<std::pair<std::string, std::string>> &labels, bool canImport) {
+                       const std::vector<std::pair<std::string, std::string>> &labels) {
     Dict values;
     GVariantBuilder keywordsBuilder;
     g_variant_builder_init(&keywordsBuilder, G_VARIANT_TYPE("as"));
-    if (!package.version.empty())
-        for (const auto &keyword : keywords) g_variant_builder_add(&keywordsBuilder, "s", keyword.c_str());
+    for (const auto &keyword : keywords) g_variant_builder_add(&keywordsBuilder, "s", keyword.c_str());
     values.add("Keywords", g_variant_builder_end(&keywordsBuilder));
     GVariantBuilder labelsBuilder;
     g_variant_builder_init(&labelsBuilder, G_VARIANT_TYPE("a{ss}"));
-    if (!package.version.empty())
-        for (const auto &entry : labels)
-            g_variant_builder_add(&labelsBuilder, "{ss}", entry.first.c_str(), entry.second.c_str());
+    for (const auto &entry : labels)
+        g_variant_builder_add(&labelsBuilder, "{ss}", entry.first.c_str(), entry.second.c_str());
     values.add("KeywordLabels", g_variant_builder_end(&labelsBuilder));
-    values.add("CanImportKeyword", g_variant_new_boolean(canImport));
     GVariantBuilder modes;
     g_variant_builder_init(&modes, G_VARIANT_TYPE("as"));
     g_variant_builder_add(&modes, "s", "off");
     values.add("VadModes", g_variant_builder_end(&modes));
     values.add("SpeakerAvailable", g_variant_new_boolean(package.speaker));
-    values.add("Calibrated", g_variant_new_boolean(package.calibrated));
-    values.add("ModelVersion", g_variant_new_string(package.version.c_str()));
+    values.add("Calibrated", g_variant_new_boolean(true));
+    values.add("ModelVersion", g_variant_new_string("sherpa-zipformer-kws-3.3M"));
     GVariant *defaults = settings(Config());
     GVariant *dict = g_variant_get_child_value(defaults, 0);
     values.add("Defaults", dict);

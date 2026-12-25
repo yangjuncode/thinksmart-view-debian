@@ -7,15 +7,50 @@ usage() {
     exit 2
 }
 
-elf_check() {
-    [ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ] || { echo "$1 is not an executable regular file" >&2; return 1; }
+elf_header_check() {
     [ "$(od -An -tx1 -N4 "$1" | tr -d ' \n')" = 7f454c46 ] || { echo "$1 is not an ELF file" >&2; return 1; }
     [ "$(od -An -tx1 -N2 -j4 "$1" | tr -d ' \n')" = 0201 ] || { echo "$1 is not a 64-bit little-endian ELF" >&2; return 1; }
     [ "$(od -An -tx1 -N2 -j18 "$1" | tr -d ' \n')" = b700 ] || { echo "$1 is not an aarch64 ELF (build it for arm64)" >&2; return 1; }
 }
 
+elf_check() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ] || { echo "$1 is not an executable regular file" >&2; return 1; }
+    elf_header_check "$1"
+}
+
+so_check() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] || { echo "$1 is not a non-empty regular file" >&2; return 1; }
+    elf_header_check "$1"
+}
+
+SHERPA_KWS_FILES=(
+    encoder-epoch-12-avg-2-chunk-16-left-64.onnx
+    decoder-epoch-12-avg-2-chunk-16-left-64.onnx
+    joiner-epoch-12-avg-2-chunk-16-left-64.onnx
+    tokens.txt
+)
+
+sherpa_files() {
+    local lib_dir=$1 kws_dir=$2 entry name
+    so_check "$lib_dir/libsherpa-onnx-c-api.so"
+    so_check "$lib_dir/libonnxruntime.so"
+    [ -d "$kws_dir" ] && [ ! -L "$kws_dir" ] || { echo "$kws_dir is not a directory" >&2; return 1; }
+    for entry in "$kws_dir"/* "$kws_dir"/.[!.]* "$kws_dir"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        name=${entry##*/}
+        [ ! -L "$entry" ] && [ -f "$entry" ] || { echo "unexpected entry in $kws_dir" >&2; return 1; }
+        case $name in
+            encoder-epoch-12-avg-2-chunk-16-left-64.onnx|decoder-epoch-12-avg-2-chunk-16-left-64.onnx|joiner-epoch-12-avg-2-chunk-16-left-64.onnx|tokens.txt) ;;
+            *) echo "unexpected entry in $kws_dir: $name" >&2; return 1 ;;
+        esac
+    done
+    for name in "${SHERPA_KWS_FILES[@]}"; do
+        [ -s "$kws_dir/$name" ] || { echo "$kws_dir/$name is missing" >&2; return 1; }
+    done
+}
+
 model_files() {
-    local dir=$1 version=$2 entry name
+    local dir=$1 version=$2 allow_legacy=${3:-0} entry name
     [ -d "$dir" ] || { echo "$dir is not a directory" >&2; return 1; }
     [ ! -L "$dir" ] || { echo "$dir is a symlink" >&2; return 1; }
     for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
@@ -24,13 +59,12 @@ model_files() {
         [ ! -L "$entry" ] || { echo "unexpected entry in $dir" >&2; return 1; }
         [ -f "$entry" ] || { echo "unexpected entry in $dir" >&2; return 1; }
         case $name in
-            manifest.json|kws.bin|kws.param|campplus.bin|campplus.param) ;;
+            manifest.json|campplus.bin|campplus.param) ;;
+            kws.bin|kws.param) [ "$allow_legacy" = 1 ] || { echo "unexpected legacy MDTC file in $dir: $name" >&2; return 1; } ;;
             *) echo "unexpected entry in $dir" >&2; return 1 ;;
         esac
     done
-    for name in manifest.json kws.bin kws.param; do
-        [ -s "$dir/$name" ] || { echo "$dir/$name is missing" >&2; return 1; }
-    done
+    [ -s "$dir/manifest.json" ] || { echo "$dir/manifest.json is missing" >&2; return 1; }
     if [ -e "$dir/campplus.bin" ] || [ -e "$dir/campplus.param" ]; then
         [ -s "$dir/campplus.bin" ] && [ -s "$dir/campplus.param" ] ||
             { echo "$dir/campplus.bin and campplus.param go together" >&2; return 1; }
@@ -56,7 +90,8 @@ preflight() {
     version_ok "$version" || { echo "WAKE_MODEL_VERSION must look like v1-<64 hex digits>" >&2; return 1; }
     elf_check "$root/thinksmart-wakeword"
     elf_check "$root/thinksmart-wakectl"
-    model_files "$root/wakeword/$version" "$version"
+    model_files "$root/wakeword/$version" "$version" 1
+    sherpa_files "$root/wakeword/sherpa/lib" "$root/wakeword/sherpa/kws"
     license_check "$root/wakeword" "$version"
 }
 
@@ -79,13 +114,18 @@ case ${1:-} in
         [ $# -eq 4 ] || usage
         preflight "$2" "$3"
         root=$2 version=$3 dest=$4
-        install -d -m 0755 "$dest/usr/local/bin" "$dest/usr/local/share/thinksmart/wakeword/$version" \
+        install -d -m 0755 "$dest/usr/local/bin" "$dest/usr/local/lib" \
+            "$dest/usr/local/share/thinksmart/wakeword/$version" \
+            "$dest/usr/local/share/thinksmart-wakeword/sherpa-kws" \
             "$dest/usr/share/doc/thinksmart-wakeword"
         install -m 0755 "$root/thinksmart-wakeword" "$dest/usr/local/bin/thinksmart-wakeword"
         install -m 0755 "$root/thinksmart-wakectl" "$dest/usr/local/bin/thinksmart-wakectl"
-        for name in manifest.json kws.bin kws.param; do
-            install -m 0644 "$root/wakeword/$version/$name" "$dest/usr/local/share/thinksmart/wakeword/$version/$name"
+        install -m 0755 "$root/wakeword/sherpa/lib/libsherpa-onnx-c-api.so" "$dest/usr/local/lib/libsherpa-onnx-c-api.so"
+        install -m 0644 "$root/wakeword/sherpa/lib/libonnxruntime.so" "$dest/usr/local/lib/libonnxruntime.so"
+        for name in "${SHERPA_KWS_FILES[@]}"; do
+            install -m 0644 "$root/wakeword/sherpa/kws/$name" "$dest/usr/local/share/thinksmart-wakeword/sherpa-kws/$name"
         done
+        install -m 0644 "$root/wakeword/$version/manifest.json" "$dest/usr/local/share/thinksmart/wakeword/$version/manifest.json"
         if [ -e "$root/wakeword/$version/campplus.bin" ]; then
             for name in campplus.bin campplus.param; do
                 install -m 0644 "$root/wakeword/$version/$name" "$dest/usr/local/share/thinksmart/wakeword/$version/$name"
@@ -112,10 +152,12 @@ case ${1:-} in
         wanted=$verify_root/etc/systemd/user/default.target.wants/thinksmart-wakeword.service
         model=$verify_root/usr/local/share/thinksmart/wakeword
         doc=$verify_root/usr/share/doc/thinksmart-wakeword
+        sherpa_kws=$verify_root/usr/local/share/thinksmart-wakeword/sherpa-kws
         if [ "$present" = 0 ]; then
             for path in "$verify_root/usr/local/bin/thinksmart-wakeword" \
                         "$verify_root/usr/local/bin/thinksmart-wakectl" "$verify_root/usr/local/bin/thinksmart-wakeword-test" \
-                        "$template" "$wanted" "$state" "$model" "$doc" \
+                        "$verify_root/usr/local/lib/libsherpa-onnx-c-api.so" "$verify_root/usr/local/lib/libonnxruntime.so" \
+                        "$sherpa_kws" "$template" "$wanted" "$state" "$model" "$doc" \
                         "$verify_root/etc/thinksmart-wakeword.approved"; do
                 [ ! -e "$path" ] && [ ! -L "$path" ] || { echo "unexpected $path without a wake: marker" >&2; exit 1; }
             done
@@ -144,7 +186,8 @@ case ${1:-} in
         done
         [ -d "$model" ] && [ ! -L "$model" ] || { echo "$model is not a directory" >&2; exit 1; }
         [ -d "$doc" ] && [ ! -L "$doc" ] || { echo "$doc is not a directory" >&2; exit 1; }
-        model_files "$model/$version" "$version"
+        model_files "$model/$version" "$version" 0
+        sherpa_files "$verify_root/usr/local/lib" "$sherpa_kws"
         license_check "$doc" "$version"
         for entry in "$doc"/* "$doc"/.[!.]* "$doc"/..?*; do
             [ -e "$entry" ] || [ -L "$entry" ] || continue
@@ -177,10 +220,17 @@ case ${1:-} in
                     { echo "$program misses PipeWire or json-c" >&2; exit 1; }
             fi
         done
+        sherpa_deps=$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C \
+            chroot "$verify_root" /lib/ld-linux-aarch64.so.1 --list /usr/local/lib/libsherpa-onnx-c-api.so) ||
+            { echo "cannot list the dependencies of libsherpa-onnx-c-api.so" >&2; exit 1; }
+        echo "$sherpa_deps" | grep -q 'libonnxruntime\.so' ||
+            { echo "libsherpa-onnx-c-api.so does not resolve libonnxruntime.so" >&2; exit 1; }
+        echo "$sherpa_deps" | grep -q 'not found' &&
+            { echo "libsherpa-onnx-c-api.so has unresolved dependencies" >&2; exit 1; }
         reported=$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C \
             chroot "$verify_root" /usr/local/bin/thinksmart-wakeword --verify-package \
             /usr/local/share/thinksmart/wakeword/current) ||
-            { echo "the installed daemon rejects its own package" >&2; exit 1; }
+            { echo "the installed daemon rejects its own package or Sherpa KWS" >&2; exit 1; }
         [ "$reported" = "$version" ] || { echo "verify-package reported '$reported' instead of $version" >&2; exit 1; }
         approved=$verify_root/etc/thinksmart-wakeword.approved
         [ -f "$approved" ] && [ ! -L "$approved" ] || { echo "$approved is not a regular file" >&2; exit 1; }

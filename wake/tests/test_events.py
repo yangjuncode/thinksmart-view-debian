@@ -338,7 +338,7 @@ with ExitStack() as stack:
     lock = json.loads(Path(package.__file__).with_name('m0.lock.json').read_text())
     assert hashlib.sha256(data).hexdigest() == lock['sha256']['export/input.s16']
     calibration = dict(config=dict(models=package.manifest(lock)['sha256'], threshold_percent=65, confirm_ms=40,
-                                   dedup_ms=2000, keyword='xiaohong', anchor='first_threshold_frame_end'),
+                                   dedup_ms=1200, keyword='xiaohong', anchor='first_threshold_frame_end'),
                        offsets_ms=dict(off=15))
     baseline_version = state()['ModelVersion']
     staged_source = package.build(pcm.parent, root / 'synthetic-retuned', calibration, speaker=True)
@@ -432,10 +432,10 @@ with ExitStack() as stack:
     until(lambda: state()['Listening'])
     sp.run([ctl, 'set', 'speaker_mode=on', 'speaker_preload=true'], check=True, stdout=sp.DEVNULL)
     saved = (root / 'private/wakeword.json').read_bytes()
-    rejected = sp.run([ctl, 'set', 'dedup_ms=2010'], capture_output=True, text=True)
+    rejected = sp.run([ctl, 'set', 'dedup_ms=1210'], capture_output=True, text=True)
     assert rejected.returncode != 0 and 'speaker calibration requires threshold=0.65' in rejected.stderr, rejected
     assert (root / 'private/wakeword.json').read_bytes() == saved
-    assert json.loads((root / 'private/wakeword.json').read_text())['dedup_ms'] == 2000
+    assert json.loads((root / 'private/wakeword.json').read_text())['dedup_ms'] == 1200
     print('Wake1 dedup away from the packaged baseline is refused while the speaker runs')
     temp = start(ctl, 'enroll', 'temp', 'Temp', '--samples', '5', stdout=sp.PIPE, text=True)
     until(lambda: state()['Enrolling'])

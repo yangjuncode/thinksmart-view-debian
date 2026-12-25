@@ -30,8 +30,9 @@ struct KeyInfo {
 
 const KeyInfo kKeys[] = {
     {"enabled", Kind::Bool}, {"keyword", Kind::Str}, {"vad_mode", Kind::Str}, {"speaker_mode", Kind::Str},
-    {"reject_unknown_wake", Kind::Bool}, {"speaker_preload", Kind::Bool}, {"threshold", Kind::Num},
-    {"confirm_ms", Kind::Num}, {"dedup_ms", Kind::Num}, {"gate_threshold_dbfs", Kind::Num},
+    {"reject_unknown_wake", Kind::Bool}, {"speaker_preload", Kind::Bool}, {"wake_sound", Kind::Bool}, {"debug_wake", Kind::Bool},
+    {"sherpa_keywords_score", Kind::Num}, {"sherpa_keywords_threshold", Kind::Num},
+    {"dedup_ms", Kind::Num}, {"gate_threshold_dbfs", Kind::Num},
     {"pre_roll_ms", Kind::Num}, {"hold_ms", Kind::Num}, {"speaker_threshold", Kind::Num},
     {"ambiguity_gap", Kind::Num}, {"min_keyword_ms", Kind::Num}, {"max_keyword_ms", Kind::Num},
     {"min_voiced_ms", Kind::Num},
@@ -175,8 +176,9 @@ std::string directoryOf(const std::string &path) {
 const std::vector<ConfigKey> &configKeys() {
     static const std::vector<ConfigKey> keys = {
         ConfigKey::Enabled, ConfigKey::Keyword, ConfigKey::VadMode, ConfigKey::SpeakerMode,
-        ConfigKey::RejectUnknownWake, ConfigKey::SpeakerPreload, ConfigKey::Threshold,
-        ConfigKey::ConfirmMs, ConfigKey::DedupMs, ConfigKey::GateThresholdDbfs, ConfigKey::PreRollMs,
+        ConfigKey::RejectUnknownWake, ConfigKey::SpeakerPreload, ConfigKey::WakeSound, ConfigKey::DebugWake,
+        ConfigKey::SherpaKeywordsScore, ConfigKey::SherpaKeywordsThreshold,
+        ConfigKey::DedupMs, ConfigKey::GateThresholdDbfs, ConfigKey::PreRollMs,
         ConfigKey::HoldMs, ConfigKey::SpeakerThreshold, ConfigKey::AmbiguityGap, ConfigKey::MinKeywordMs,
         ConfigKey::MaxKeywordMs, ConfigKey::MinVoicedMs,
     };
@@ -203,8 +205,10 @@ std::string configValue(const Config &config, ConfigKey key) {
         case ConfigKey::SpeakerMode: return config.speakerMode;
         case ConfigKey::RejectUnknownWake: return config.rejectUnknownWake ? "true" : "false";
         case ConfigKey::SpeakerPreload: return config.speakerPreload ? "true" : "false";
-        case ConfigKey::Threshold: return number(config.threshold, 2);
-        case ConfigKey::ConfirmMs: return std::to_string(config.confirmMs);
+        case ConfigKey::WakeSound: return config.wakeSound ? "true" : "false";
+        case ConfigKey::DebugWake: return config.debugWake ? "true" : "false";
+        case ConfigKey::SherpaKeywordsScore: return number(config.sherpaKeywordsScore, 2);
+        case ConfigKey::SherpaKeywordsThreshold: return number(config.sherpaKeywordsThreshold, 2);
         case ConfigKey::DedupMs: return std::to_string(config.dedupMs);
         case ConfigKey::GateThresholdDbfs: return std::to_string(config.gateThresholdDbfs);
         case ConfigKey::PreRollMs: return std::to_string(config.preRollMs);
@@ -233,7 +237,7 @@ void applyConfigValue(Config &config, ConfigKey key, const std::string &value) {
     switch (key) {
         case ConfigKey::Enabled: config.enabled = boolean(); break;
         case ConfigKey::Keyword:
-            if (value.empty() || value.size() > 32) fail("invalid keyword: " + value);
+            if (value.empty() || value.size() > 64) fail("invalid keyword: " + value);
             for (char c : value)
                 if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-' && c != '.')
                     fail("invalid keyword: " + value);
@@ -246,11 +250,16 @@ void applyConfigValue(Config &config, ConfigKey key, const std::string &value) {
         case ConfigKey::SpeakerMode: requireMode(name, value, {"off", "on"}); config.speakerMode = value; break;
         case ConfigKey::RejectUnknownWake: config.rejectUnknownWake = boolean(); break;
         case ConfigKey::SpeakerPreload: config.speakerPreload = boolean(); break;
-        case ConfigKey::Threshold:
-            requireRange(name, parseNumber(name, value), 0.1, 0.99);
-            config.threshold = std::round(parseNumber(name, value) * 100.0) / 100.0;
+        case ConfigKey::WakeSound: config.wakeSound = boolean(); break;
+        case ConfigKey::DebugWake: config.debugWake = boolean(); break;
+        case ConfigKey::SherpaKeywordsScore:
+            requireRange(name, parseNumber(name, value), 0.1, 5.0);
+            config.sherpaKeywordsScore = std::round(parseNumber(name, value) * 100.0) / 100.0;
             break;
-        case ConfigKey::ConfirmMs: config.confirmMs = integer(0, 500); break;
+        case ConfigKey::SherpaKeywordsThreshold:
+            requireRange(name, parseNumber(name, value), 0.05, 0.99);
+            config.sherpaKeywordsThreshold = std::round(parseNumber(name, value) * 100.0) / 100.0;
+            break;
         case ConfigKey::DedupMs: config.dedupMs = integer(0, 30000); break;
         case ConfigKey::GateThresholdDbfs: config.gateThresholdDbfs = integer(-96, 0); break;
         case ConfigKey::PreRollMs: config.preRollMs = integer(0, 1000); break;
@@ -273,6 +282,7 @@ Config parseConfig(const std::string &json) {
     if (json.size() > kMaxConfigBytes) fail("wakeword.json too large");
     Config config;
     for (const auto &item : parseObject(json)) {
+        if (item.first == "kws_engine" || item.first == "threshold" || item.first == "confirm_ms") continue;
         ConfigKey key;
         if (!configKeyLookup(item.first, key)) fail("unknown setting " + item.first);
         const KeyInfo &info = kKeys[static_cast<size_t>(key)];

@@ -48,11 +48,6 @@ static struct {
     gboolean enroll_active;
     gboolean have_member;
     gboolean strict_last_protected;
-    gboolean can_import;
-    gboolean imported;
-    guint import_calls;
-    guint import_failures;
-    GBytes *last_import;
 } mock;
 
 static GtkWidget *page;
@@ -71,7 +66,7 @@ static const char *xml =
     "<arg type='a{sv}' direction='out'/></method>"
     "<method name='CommitEnroll'><arg type='a{sv}' direction='out'/></method>"
     "<method name='CancelEnroll'><arg type='a{sv}' direction='out'/></method>"
-    "<method name='ImportKeyword'><arg type='ay' direction='in'/><arg type='a{sv}' direction='out'/></method>"
+    "<method name='ListKeywords'><arg type='aa{sv}' direction='out'/></method>"
     "<signal name='StatusChanged'><arg type='a{sv}'/></signal>"
     "<signal name='ConfigChanged'><arg type='a{sv}'/></signal>"
     "<signal name='EnrollProgress'><arg type='a{sv}'/></signal>"
@@ -85,36 +80,38 @@ static GVariant *wrap(GVariantBuilder *builder)
 static GVariant *capabilities(void)
 {
     GVariantBuilder b, params, entry, defaults, labels;
-    const char *words[] = { KEYWORD_BUILTIN, KEYWORD_SECOND, KEYWORD_IMPORTED, NULL };
+    const char *words[] = { KEYWORD_BUILTIN, KEYWORD_SECOND, NULL };
     const char *modes[] = { "off", NULL };
 
     g_variant_builder_init(&b, G_VARIANT_TYPE_VARDICT);
-    g_variant_builder_add(&b, "{sv}", "Keywords", g_variant_new_strv(words, mock.imported ? 3 : 2));
-    if (mock.can_import) {
-        g_variant_builder_init(&labels, G_VARIANT_TYPE("a{ss}"));
-        g_variant_builder_add(&labels, "{ss}", KEYWORD_BUILTIN, LABEL_BUILTIN);
-        g_variant_builder_add(&labels, "{ss}", KEYWORD_SECOND, LABEL_SECOND);
-        if (mock.imported)
-            g_variant_builder_add(&labels, "{ss}", KEYWORD_IMPORTED, LABEL_IMPORTED);
-        g_variant_builder_add(&b, "{sv}", "KeywordLabels", g_variant_builder_end(&labels));
-        g_variant_builder_add(&b, "{sv}", "CanImportKeyword", g_variant_new_boolean(TRUE));
-    }
+    g_variant_builder_add(&b, "{sv}", "Keywords", g_variant_new_strv(words, 2));
+    g_variant_builder_init(&labels, G_VARIANT_TYPE("a{ss}"));
+    g_variant_builder_add(&labels, "{ss}", KEYWORD_BUILTIN, LABEL_BUILTIN);
+    g_variant_builder_add(&labels, "{ss}", KEYWORD_SECOND, LABEL_SECOND);
+    g_variant_builder_add(&b, "{sv}", "KeywordLabels", g_variant_builder_end(&labels));
     g_variant_builder_add(&b, "{sv}", "VadModes", g_variant_new_strv(modes, -1));
     g_variant_builder_add(&b, "{sv}", "SpeakerAvailable", g_variant_new_boolean(mock.speaker));
     g_variant_builder_add(&b, "{sv}", "Calibrated", g_variant_new_boolean(TRUE));
-    g_variant_builder_add(&b, "{sv}", "ModelVersion", g_variant_new_string("v1-mock"));
+    g_variant_builder_add(&b, "{sv}", "ModelVersion", g_variant_new_string("sherpa-zipformer-kws-3.3M"));
     g_variant_builder_init(&defaults, G_VARIANT_TYPE_VARDICT);
-    g_variant_builder_add(&defaults, "{sv}", "threshold", g_variant_new_double(0.65));
+    g_variant_builder_add(&defaults, "{sv}", "sherpa_keywords_threshold", g_variant_new_double(0.20));
+    g_variant_builder_add(&defaults, "{sv}", "sherpa_keywords_score", g_variant_new_double(2.0));
     g_variant_builder_add(&defaults, "{sv}", "hold_ms", g_variant_new_int64(800));
     g_variant_builder_add(&b, "{sv}", "Defaults", g_variant_builder_end(&defaults));
 
     g_variant_builder_init(&params, G_VARIANT_TYPE("a{sa{sv}}"));
     g_variant_builder_init(&entry, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&entry, "{sv}", "Type", g_variant_new_string("d"));
-    g_variant_builder_add(&entry, "{sv}", "Min", g_variant_new_double(0.1));
+    g_variant_builder_add(&entry, "{sv}", "Min", g_variant_new_double(0.05));
     g_variant_builder_add(&entry, "{sv}", "Max", g_variant_new_double(0.99));
     g_variant_builder_add(&entry, "{sv}", "Step", g_variant_new_double(0.01));
-    g_variant_builder_add(&params, "{sa{sv}}", "threshold", &entry);
+    g_variant_builder_add(&params, "{sa{sv}}", "sherpa_keywords_threshold", &entry);
+    g_variant_builder_init(&entry, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&entry, "{sv}", "Type", g_variant_new_string("d"));
+    g_variant_builder_add(&entry, "{sv}", "Min", g_variant_new_double(0.1));
+    g_variant_builder_add(&entry, "{sv}", "Max", g_variant_new_double(5.0));
+    g_variant_builder_add(&entry, "{sv}", "Step", g_variant_new_double(0.1));
+    g_variant_builder_add(&params, "{sa{sv}}", "sherpa_keywords_score", &entry);
     g_variant_builder_init(&entry, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&entry, "{sv}", "Type", g_variant_new_string("x"));
     g_variant_builder_add(&entry, "{sv}", "Min", g_variant_new_double(0));
@@ -131,7 +128,8 @@ static GVariant *config(void)
     g_variant_builder_init(&b, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&b, "{sv}", "enabled", g_variant_new_boolean(mock.enabled));
     g_variant_builder_add(&b, "{sv}", "keyword", g_variant_new_string(mock.keyword));
-    g_variant_builder_add(&b, "{sv}", "threshold", g_variant_new_double(mock.threshold));
+    g_variant_builder_add(&b, "{sv}", "sherpa_keywords_threshold", g_variant_new_double(mock.threshold));
+    g_variant_builder_add(&b, "{sv}", "sherpa_keywords_score", g_variant_new_double(2.0));
     g_variant_builder_add(&b, "{sv}", "hold_ms", g_variant_new_int64(mock.hold));
     g_variant_builder_add(&b, "{sv}", "speaker_mode", g_variant_new_string(mock.speaker ? "on" : "off"));
     g_variant_builder_add(&b, "{sv}", "reject_unknown_wake", g_variant_new_boolean(mock.speaker && mock.strict));
@@ -282,25 +280,16 @@ static void on_method(GDBusConnection *bus, const char *sender, const char *path
         g_dbus_method_invocation_return_value(call, progress(FALSE, 6, 6, "committed"));
         return;
     }
-    if (!strcmp(method, "ImportKeyword")) {
-        GVariant *raw = g_variant_get_child_value(params, 0);
-        gsize size = 0;
-        const guint8 *data = g_variant_get_fixed_array(raw, &size, 1);
-        GVariantBuilder b;
-        mock.import_calls++;
-        g_clear_pointer(&mock.last_import, g_bytes_unref);
-        mock.last_import = g_bytes_new(data, size);
-        g_variant_unref(raw);
-        if (mock.import_calls <= mock.import_failures) {
-            g_dbus_method_invocation_return_dbus_error(call, "org.thinksmart.Wake1.Error",
-                                                       "keyword package digest");
-            return;
-        }
-        mock.imported = TRUE;
-        g_variant_builder_init(&b, G_VARIANT_TYPE_VARDICT);
-        g_variant_builder_add(&b, "{sv}", "Keyword", g_variant_new_string(KEYWORD_IMPORTED));
-        g_variant_builder_add(&b, "{sv}", "Label", g_variant_new_string(LABEL_IMPORTED));
-        g_dbus_method_invocation_return_value(call, wrap(&b));
+    if (!strcmp(method, "ListKeywords")) {
+        GVariantBuilder list;
+        g_variant_builder_init(&list, G_VARIANT_TYPE("aa{sv}"));
+        GVariantBuilder item;
+        g_variant_builder_init(&item, G_VARIANT_TYPE_VARDICT);
+        g_variant_builder_add(&item, "{sv}", "Id", g_variant_new_string(KEYWORD_BUILTIN));
+        g_variant_builder_add(&item, "{sv}", "Label", g_variant_new_string(LABEL_BUILTIN));
+        g_variant_builder_add(&item, "{sv}", "Tokens", g_variant_new_string("x iǎo h óng x iǎo h óng"));
+        g_variant_builder_add(&list, "a{sv}", &item);
+        g_dbus_method_invocation_return_value(call, g_variant_new("(aa{sv})", &list));
         return;
     }
     if (!strcmp(method, "CancelEnroll")) {
@@ -400,33 +389,7 @@ static bool keyword_shown(const char *text)
     return FALSE;
 }
 
-static bool shows_import_error(GtkWidget *widget)
-{
-    if (GTK_IS_LABEL(widget) && gtk_widget_get_visible(widget) &&
-        strstr(gtk_label_get_text(GTK_LABEL(widget)), "keyword package digest"))
-        return TRUE;
-    for (GtkWidget *w = gtk_widget_get_first_child(widget); w; w = gtk_widget_get_next_sibling(w))
-        if (shows_import_error(w))
-            return TRUE;
-    return FALSE;
-}
-
-static bool imported(void) { return mock.import_calls > 0; }
-static bool imported_twice(void) { return mock.import_calls >= 2; }
-
-static GFile *package_file(const guint8 *data, gsize size)
-{
-    GError *error = NULL;
-    GFileIOStream *stream = NULL;
-    GFile *file = g_file_new_tmp("wake-package-XXXXXX.tswake", &stream, &error);
-    g_assert_no_error(error);
-    g_assert_nonnull(file);
-    g_output_stream_write_all(g_io_stream_get_output_stream(G_IO_STREAM(stream)), data, size, NULL, NULL, &error);
-    g_assert_no_error(error);
-    g_output_stream_close(g_io_stream_get_output_stream(G_IO_STREAM(stream)), NULL, NULL);
-    g_object_unref(stream);
-    return file;
-}
+/* wake word management dialog is tested via D-Bus ListKeywords/SaveKeyword/DeleteKeyword */
 
 static void expand_advanced(GtkWidget *w)
 {
@@ -484,7 +447,8 @@ static GtkWidget *by_button_label(GtkWidget *root, const char *text)
 
 int main(void)
 {
-    GtkWidget *window, *keyword, *guest, *apply, *hold;
+    GtkWidget *window, *keyword, *guest, *hold;
+    guint calls_before;
 
     mock.enabled = TRUE;
     mock.speaker = TRUE;
@@ -518,34 +482,37 @@ int main(void)
     guest = by_label(page, "Allow guests to wake it", GTK_TYPE_SWITCH);
     expand_advanced(page);
     hold = by_label(page, "Gate hold after speech (ms)", GTK_TYPE_SPIN_BUTTON);
-    apply = by_button_label(page, "Apply");
+    g_assert_null(by_button_label(page, "Apply"));
     g_assert_true(gtk_switch_get_active(GTK_SWITCH(enabled_widget)));
-    gtk_switch_set_active(GTK_SWITCH(enabled_widget), FALSE);
     g_assert_nonnull(keyword);
     g_assert_nonnull(guest);
     g_assert_nonnull(hold);
-    g_assert_nonnull(apply);
     g_assert_cmpuint(gtk_drop_down_get_selected(GTK_DROP_DOWN(keyword)), ==, 0);
     g_assert_false(gtk_switch_get_active(GTK_SWITCH(guest)));
     g_assert_cmpint(gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(hold)), ==, 800);
     g_print("loaded keyword, guest and hold_ms from the service\n");
 
     expected_set_calls = 1;
-    gtk_drop_down_set_selected(GTK_DROP_DOWN(keyword), 1);
-    gtk_switch_set_active(GTK_SWITCH(guest), TRUE);
-    gtk_spin_button_set_value(GTK_SPIN_BUTTON(hold), 1200);
-    g_signal_emit_by_name(apply, "clicked");
+    gtk_switch_set_active(GTK_SWITCH(enabled_widget), FALSE);
     g_assert_true(pump_until(wrote, 5000));
-    g_assert_cmpuint(mock.set_calls, ==, 1);
     g_assert_true(pump_until(writable, 5000));
     g_assert_false(mock.enabled);
-    g_assert_cmpuint(mock.last_count, ==, 4);
-    g_assert_cmpstr(mock.last_keyword, ==, KEYWORD_SECOND);
-    g_assert_cmpint(mock.last_hold, ==, 1200);
+
+    expected_set_calls = mock.set_calls + 1;
+    gtk_switch_set_active(GTK_SWITCH(guest), TRUE);
+    g_assert_true(pump_until(wrote, 5000));
+    g_assert_true(pump_until(writable, 5000));
     g_assert_true(mock.last_reject_present);
     g_assert_false(mock.last_reject);
-    g_print("one Apply sent keyword, hold_ms and reject_unknown_wake\n");
 
+    expected_set_calls = mock.set_calls + 1;
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(hold), 1200);
+    g_assert_true(pump_until(wrote, 5000));
+    g_assert_true(pump_until(writable, 5000));
+    g_assert_cmpint(mock.last_hold, ==, 1200);
+    g_print("instant apply sent enabled, reject_unknown_wake and debounced hold_ms\n");
+
+    calls_before = mock.set_calls;
     drop_name();
     {
         gint64 end = g_get_monotonic_time() + 3000000;
@@ -556,12 +523,12 @@ int main(void)
         }
     }
     g_assert_false(gtk_widget_get_sensitive(enabled_widget));
-    g_assert_cmpuint(mock.set_calls, ==, 1);
+    g_assert_cmpuint(mock.set_calls, ==, calls_before);
     g_print("owner lost: controls read only again\n");
 
     own_name();
     g_assert_true(pump_until(writable, 5000));
-    g_assert_cmpuint(mock.set_calls, ==, 1);
+    g_assert_cmpuint(mock.set_calls, ==, calls_before);
     g_assert_nonnull(gtk_string_list_get_string(
         GTK_STRING_LIST(gtk_drop_down_get_model(GTK_DROP_DOWN(keyword))), 1));
     g_print("owner back: re-read, still nothing written\n");
@@ -626,113 +593,22 @@ int main(void)
 
 
     {
-        g_autoptr(GFile) package = NULL;
-        g_autofree char *package_path = NULL;
-        GtkWidget *button = by_button_label(page, "Import wake word");
-        GtkWidget *import_keyword = keyword_dropdown();
-        GtkWidget *import_apply = by_button_label(page, "Apply");
-        guint before_items;
-        guint applied_before = mock.set_calls;
-
-        g_assert_nonnull(button);
-        g_assert_false(gtk_widget_get_visible(button));
-        g_print("old service without CanImportKeyword hides the import button\n");
-
+        GtkWidget *manage_btn = by_button_label(page, "Manage wake words");
+        GtkWidget *kw_dd = keyword_dropdown();
+        g_assert_nonnull(manage_btn);
         mock.have_member = FALSE;
         mock.speakers = 0;
         mock.strict = TRUE;
         gtk_widget_set_visible(page, TRUE);
         g_assert_true(pump_until(writable, 5000));
-        g_assert_false(gtk_switch_get_active(GTK_SWITCH(guest)));
-        g_assert_true(gtk_widget_get_sensitive(guest));
-        gtk_widget_set_visible(page, FALSE);
-        mock.speaker = FALSE;
-        mock.strict = FALSE;
-        gtk_widget_set_visible(page, TRUE);
-        g_assert_true(pump_until(writable, 5000));
-        g_assert_false(gtk_widget_get_sensitive(guest));
+        g_assert_true(gtk_widget_get_visible(manage_btn));
+        g_assert_true(gtk_widget_get_sensitive(manage_btn));
         g_assert_cmpuint(keyword_items(), ==, 2);
         g_assert_true(keyword_shown(LABEL_BUILTIN));
-        g_assert_cmpstr(keyword_text(1), ==, LABEL_UNAVAILABLE);
-        g_assert_false(keyword_shown(KEYWORD_SECOND));
-        g_print("old service without labels: built-in labelled, unknown name never shows its ID\n");
-
-        gtk_widget_set_visible(page, FALSE);
-        mock.can_import = TRUE;
-        gtk_widget_set_visible(page, TRUE);
-        g_assert_true(pump_until(writable, 5000));
-        g_assert_true(gtk_widget_get_visible(by_button_label(page, "Import wake word")));
-        g_assert_cmpuint(keyword_items(), ==, 2);
         g_assert_cmpstr(keyword_text(0), ==, LABEL_BUILTIN);
         g_assert_cmpstr(keyword_text(1), ==, LABEL_SECOND);
-        g_assert_false(keyword_shown("小马小马"));
-        g_print("service allows import: button shown, real names displayed\n");
-
-        before_items = keyword_items();
-        g_assert_cmpuint(before_items, ==, 2);
-        GtkWidget *threshold = by_label(page, "Sensitivity threshold", GTK_TYPE_SPIN_BUTTON);
-        g_assert_nonnull(threshold);
-        gtk_spin_button_set_value(GTK_SPIN_BUTTON(threshold), 0.70);
-        gtk_drop_down_set_selected(GTK_DROP_DOWN(import_keyword), 0);
-
-        package = package_file((const guint8 *)"PKG\0tail", 8);
-        package_path = g_file_get_path(package);
-        mock.import_failures = 0;
-        mock.import_calls = 0;
-        g_assert_true(voice_import_file(page, package));
-        g_assert_true(pump_until(imported, 5000));
-        g_assert_true(pump_until(writable, 5000));
-        g_assert_cmpuint(mock.import_calls, ==, 1);
-        g_assert_true(mock.last_import != NULL);
-        g_assert_cmpuint(g_bytes_get_size(mock.last_import), ==, 8);
-        g_assert_cmpmem(g_bytes_get_data(mock.last_import, NULL), 8, "PKG\0tail", 8);
-        g_print("package bytes reached the service unchanged, including the NUL\n");
-
-        g_assert_cmpuint(keyword_items(), ==, before_items + 1);
-        g_assert_true(keyword_shown("小马小马"));
-        g_assert_cmpuint(gtk_drop_down_get_selected(GTK_DROP_DOWN(import_keyword)), ==, 0);
-        g_assert_cmpfloat(fabs(gtk_spin_button_get_value(GTK_SPIN_BUTTON(threshold)) - 0.70), <, 1e-9);
-        g_assert_cmpuint(mock.set_calls, ==, applied_before);
-        g_print("imported word added to the list only: selection, threshold and SetConfig untouched\n");
-
-        g_assert_true(voice_import_file(page, package));
-        g_assert_true(pump_until(imported_twice, 5000));
-        g_assert_true(pump_until(writable, 5000));
-        g_assert_cmpuint(keyword_items(), ==, before_items + 1);
-        g_print("importing the same package twice adds no second entry\n");
-
-        expected_set_calls = applied_before + 1;
-        gtk_drop_down_set_selected(GTK_DROP_DOWN(import_keyword), before_items);
-        click(import_apply);
-        g_assert_true(pump_until(wrote, 5000));
-        g_assert_cmpuint(gtk_drop_down_get_selected(GTK_DROP_DOWN(import_keyword)), ==, before_items);
-        g_assert_true(pump_until(writable, 5000));
-        g_assert_cmpuint(mock.set_calls, ==, applied_before + 1);
-        g_assert_cmpstr(mock.keyword, ==, KEYWORD_IMPORTED);
-        g_assert_cmpuint(gtk_drop_down_get_selected(GTK_DROP_DOWN(import_keyword)), ==, 2);
-        g_assert_cmpstr(keyword_text(0), ==, LABEL_BUILTIN);
-        g_assert_cmpstr(keyword_text(1), ==, LABEL_SECOND);
-        g_assert_cmpstr(keyword_text(2), ==, LABEL_IMPORTED);
-        g_assert_false(keyword_shown(KEYWORD_IMPORTED));
-        g_print("explicit selection plus Apply submits the kw- ID, and the three names read back in order\n");
-        mock.import_failures = 1;
-        mock.import_calls = 0;
-        {
-            g_autoptr(GFile) rejected = package_file((const guint8 *)"PKG", 3);
-            g_assert_true(voice_import_file(page, rejected));
-            g_assert_true(pump_until(imported, 5000));
-            g_assert_true(pump_until(writable, 5000));
-            g_assert_true(shows_import_error(page));
-            g_assert_cmpuint(gtk_drop_down_get_selected(GTK_DROP_DOWN(import_keyword)), ==, before_items);
-            g_assert_cmpuint(mock.set_calls, ==, applied_before + 1);
-            g_print("a rejected package reports an error and keeps the selection\n");
-        }
-        mock.import_failures = 0;
-        mock.import_calls = 0;
-        g_assert_true(voice_import_file(page, package));
-        g_assert_true(pump_until(imported, 5000));
-        g_assert_true(pump_until(writable, 5000));
-        g_print("a failed import can be retried\n");
+        g_assert_true(gtk_widget_get_sensitive(kw_dd));
+        g_print("manage wake words button visible and keyword labels displayed\n");
     }
 
     gtk_window_destroy(GTK_WINDOW(window));

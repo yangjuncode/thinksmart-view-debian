@@ -2,6 +2,7 @@
 #include "pipeline.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <glib.h>
 
@@ -45,21 +46,39 @@ Pipeline::Pipeline(std::shared_ptr<KeywordSpotter> spotter, Callbacks callbacks,
     ring_.start(epoch_);
 }
 
-Pipeline::~Pipeline() = default;
+Pipeline::~Pipeline() { flushDebug(); }
+
+void Pipeline::flushDebug() {
+    if (debugPcm_.empty()) return;
+    DebugSegment segment;
+    segment.pcm = std::move(debugPcm_);
+    segment.hit = debugHit_;
+    segment.peakScore = debugPeak_;
+    segment.hasPeakScore = debugHasPeak_;
+    debugPcm_.clear();
+    debugHit_ = false;
+    debugPeak_ = 0.0;
+    debugHasPeak_ = false;
+    if (callbacks_.onDebugSegment) callbacks_.onDebugSegment(std::move(segment));
+}
 
 void Pipeline::setConfig(const Config &config) {
     const bool gateChanged = config.gateThresholdDbfs != config_.gateThresholdDbfs ||
                              config.preRollMs != config_.preRollMs || config.holdMs != config_.holdMs;
+    const bool debugOff = config_.debugWake && !config.debugWake;
     config_ = config;
     boundary_.min_ms = config_.minKeywordMs;
     boundary_.max_ms = config_.maxKeywordMs;
     boundary_.min_voiced_ms = config_.minVoicedMs;
     if (gateChanged) {
+        flushDebug();
         GateConfig gateConfig;
         gateConfig.threshold_dbfs = static_cast<double>(config_.gateThresholdDbfs);
         gateConfig.pre_roll_ms = config_.preRollMs;
         gateConfig.hold_ms = config_.holdMs;
         gate_ = EnergyGate(gateConfig);
+    } else if (debugOff) {
+        flushDebug();
     }
     invalidate();
     if (callbacks_.onRejected) callbacks_.onRejected("config_changed");
@@ -106,6 +125,7 @@ void Pipeline::breakStream() {
 }
 
 void Pipeline::resetState(uint64_t generation) {
+    flushDebug();
     ring_.start(generation);
     gate_ = EnergyGate(gate_.config());
     spotter_->reset();
@@ -144,16 +164,40 @@ void Pipeline::feed(const AudioChunk &chunk) {
         for (const auto &block : gated.blocks) {
             spotter_->feed(block);
             stats_.kwsSamples += block.pcm.size();
+            if (config_.debugWake && callbacks_.onDebugSegment) {
+                debugPcm_.insert(debugPcm_.end(), block.pcm.begin(), block.pcm.end());
+                if (debugPcm_.size() >= kMaxDebugSamples) flushDebug();
+            }
         }
-        for (KeywordHit hit = spotter_->poll(); hit.hit; hit = spotter_->poll()) handleHit(hit);
+        drainSpotter();
         // A closed or reset gate ends the audio the spotter has seen: its cache is dropped only after the
         // blocks of that window were consumed, so the tail silence is never replayed into the next pre-roll.
         for (const auto &event : gated.events) {
             if (event.type == GateEvent::Type::Opened) ++stats_.gateOpened;
-            if (event.type == GateEvent::Type::Closed || event.type == GateEvent::Type::Reset) spotter_->reset();
+            if (event.type == GateEvent::Type::Closed) {
+                spotter_->flush();
+                drainSpotter();
+            }
+            if (event.type == GateEvent::Type::Closed || event.type == GateEvent::Type::Reset) {
+                flushDebug();
+                spotter_->reset();
+            }
         }
     }
     flushDeferred();
+}
+
+void Pipeline::drainSpotter() {
+    for (KeywordHit hit = spotter_->poll(); hit.hit; hit = spotter_->poll()) {
+        if (config_.debugWake) {
+            debugHit_ = true;
+            if (hit.hasScore) {
+                debugPeak_ = debugHasPeak_ ? std::max(debugPeak_, hit.score) : hit.score;
+                debugHasPeak_ = true;
+            }
+        }
+        handleHit(hit);
+    }
 }
 
 void Pipeline::handleHit(const KeywordHit &hit) {
@@ -173,6 +217,7 @@ void Pipeline::handleHit(const KeywordHit &hit) {
     entry.candidate.eventId = newEventId();
     entry.candidate.keyword = hit.keyword.empty() ? config_.keyword : hit.keyword;
     entry.candidate.keywordScore = hit.score;
+    entry.candidate.hasKeywordScore = hit.hasScore;
     entry.candidate.timestampMs = monotonicMs();
     entry.candidate.streamGeneration = ring_.generation();
     entry.anchor = hit.anchor;
@@ -306,6 +351,7 @@ void Pipeline::resolve(const WakeCandidate &candidate, const std::string &status
     result.eventId = candidate.eventId;
     result.keyword = candidate.keyword;
     result.keywordScore = candidate.keywordScore;
+    result.hasKeywordScore = candidate.hasKeywordScore;
     result.timestampMs = candidate.timestampMs;
     result.hasKeywordEnd = candidate.hasKeywordEnd;
     result.keywordEndSample = candidate.keywordEndSample;

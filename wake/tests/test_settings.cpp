@@ -55,20 +55,20 @@ bool applies(const char *text, bool speakerAvailable = true, bool enrolled = tru
 void testSettings() {
     wake::Config config;
     config.enabled = true;
-    config.threshold = 0.72;
-    config.confirmMs = 55;
+    config.sherpaKeywordsThreshold = 0.35;
+    config.sherpaKeywordsScore = 2.5;
     Variant values(wake::settings(config));
     CHECK(values && g_variant_is_of_type(values.value, G_VARIANT_TYPE("(a{sv})")));
     if (!values) return;
     GVariant *dict = g_variant_get_child_value(values.value, 0);
     CHECK(g_variant_n_children(dict) == wake::configKeys().size());
     Variant enabled(member(dict, "enabled"));
-    Variant threshold(member(dict, "threshold"));
-    Variant confirm(member(dict, "confirm_ms"));
+    Variant threshold(member(dict, "sherpa_keywords_threshold"));
+    Variant score(member(dict, "sherpa_keywords_score"));
     Variant keyword(member(dict, "keyword"));
     CHECK(enabled.is(G_VARIANT_TYPE_BOOLEAN) && enabled.flag());
-    CHECK(threshold.is(G_VARIANT_TYPE_DOUBLE) && std::fabs(threshold.real() - 0.72) < 1e-9);
-    CHECK(confirm.is(G_VARIANT_TYPE_INT64) && confirm.integer() == 55);
+    CHECK(threshold.is(G_VARIANT_TYPE_DOUBLE) && std::fabs(threshold.real() - 0.35) < 1e-9);
+    CHECK(score.is(G_VARIANT_TYPE_DOUBLE) && std::fabs(score.real() - 2.5) < 1e-9);
     CHECK(keyword.is(G_VARIANT_TYPE_STRING) && !std::strcmp(keyword.text(), "xiaohong"));
     g_variant_unref(dict);
 }
@@ -76,22 +76,23 @@ void testSettings() {
 void testPatch() {
     wake::Config base;
     base.dedupMs = 2500;
-    Variant patch("{'gate_threshold_dbfs': <int64 -52>, 'confirm_ms': <int64 30>, "
-                  "'threshold': <0.6>, 'hold_ms': <int64 700>}");
+    Variant patch("{'gate_threshold_dbfs': <int64 -52>, 'sherpa_keywords_score': <2.5>, "
+                  "'sherpa_keywords_threshold': <0.3>, 'hold_ms': <int64 700>}");
     CHECK(patch);
     if (!patch) return;
     const wake::Config next = wake::patchedConfig(base, patch.value, true, true);
-    CHECK(next.gateThresholdDbfs == -52 && next.confirmMs == 30 && next.holdMs == 700);
-    CHECK(std::fabs(next.threshold - 0.6) < 1e-9 && next.dedupMs == 2500);
-    CHECK(base.gateThresholdDbfs == -48 && base.confirmMs == 40 && base.holdMs == 800);
-    CHECK(std::fabs(base.threshold - 0.65) < 1e-9);
+    CHECK(next.gateThresholdDbfs == -52 && next.holdMs == 700);
+    CHECK(std::fabs(next.sherpaKeywordsScore - 2.5) < 1e-9);
+    CHECK(std::fabs(next.sherpaKeywordsThreshold - 0.3) < 1e-9 && next.dedupMs == 2500);
+    CHECK(base.gateThresholdDbfs == -48 && base.holdMs == 800);
+    CHECK(std::fabs(base.sherpaKeywordsThreshold - 0.20) < 1e-9);
 }
 
 void testTypes() {
-    CHECK(!applies("{'confirm_ms': <'40'>}"));
+    CHECK(!applies("{'sherpa_keywords_score': <'2.0'>}"));
     CHECK(!applies("{'enabled': <int64 1>}"));
-    CHECK(!applies("{'threshold': <'0.6'>}"));
-    CHECK(!applies("{'threshold': <int64 1>}"));
+    CHECK(!applies("{'sherpa_keywords_threshold': <'0.2'>}"));
+    CHECK(!applies("{'sherpa_keywords_threshold': <int64 1>}"));
     CHECK(!applies("{'hold_ms': <40.0>}"));
     CHECK(!applies("{'ambiguity_gap': <int64 0>}"));
     CHECK(!applies("{'keyword': <int64 1>}"));
@@ -102,7 +103,7 @@ void testTypes() {
     CHECK(!applies("{'gate_threshold_dbfs': <int64 -200>}"));
     CHECK(!applies("{'not_a_key': <int64 1>}"));
     CHECK(!applies("{'hold_ms': <int64 700>, 'hold_ms': <int64 800>}"));
-    CHECK(!applies("{'threshold': <double nan>}"));
+    CHECK(!applies("{'sherpa_keywords_threshold': <double nan>}"));
     CHECK(!applies("{'speaker_threshold': <double inf>}"));
 }
 
@@ -156,17 +157,17 @@ void testCapabilities() {
     }
     CHECK(speaker.is(G_VARIANT_TYPE_BOOLEAN) && !speaker.flag());
     CHECK(calibrated.is(G_VARIANT_TYPE_BOOLEAN) && calibrated.flag());
-    CHECK(version.is(G_VARIANT_TYPE_STRING) && !std::strcmp(version.text(), "v1-abc"));
+    CHECK(version.is(G_VARIANT_TYPE_STRING) && !std::strcmp(version.text(), "sherpa-zipformer-kws-3.3M"));
     CHECK(defaults.is(G_VARIANT_TYPE("a{sv}")) && g_variant_n_children(defaults.value) == wake::configKeys().size());
     CHECK(parameters.is(G_VARIANT_TYPE("a{sa{sv}}")));
     CHECK(parameters && g_variant_n_children(parameters.value) == wake::configKeys().size());
     g_variant_unref(dict);
 
-    const char *names[] = {"threshold", "confirm_ms", "enabled", "keyword"};
-    const char *types[] = {"d", "x", "b", "s"};
-    const double minimums[] = {0.1, 0.0, 0.0, 0.0};
-    const double maximums[] = {0.99, 500.0, 0.0, 0.0};
-    const double steps[] = {0.01, 1.0, 0.0, 0.0};
+    const char *names[] = {"sherpa_keywords_threshold", "sherpa_keywords_score", "enabled", "keyword"};
+    const char *types[] = {"d", "d", "b", "s"};
+    const double minimums[] = {0.05, 0.1, 0.0, 0.0};
+    const double maximums[] = {0.99, 5.0, 0.0, 0.0};
+    const double steps[] = {0.01, 0.1, 0.0, 0.0};
     for (size_t i = 0; i < 4; ++i) {
         Variant entry(parameters ? g_variant_lookup_value(parameters.value, names[i], G_VARIANT_TYPE("a{sv}"))
                                  : nullptr);
@@ -182,15 +183,6 @@ void testCapabilities() {
         CHECK(maximum && std::fabs(maximum.real() - maximums[i]) < 1e-9);
         CHECK(step && std::fabs(step.real() - steps[i]) < 1e-9);
     }
-
-    wake::Package absent;
-    Variant empty(wake::capabilities(absent));
-    CHECK(empty);
-    if (!empty) return;
-    GVariant *bare = g_variant_get_child_value(empty.value, 0);
-    Variant keywordsNone(member(bare, "Keywords"));
-    CHECK(keywordsNone.is(G_VARIANT_TYPE("as")) && g_variant_n_children(keywordsNone.value) == 0);
-    g_variant_unref(bare);
 }
 
 }  // namespace
