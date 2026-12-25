@@ -11,7 +11,7 @@ struct Config {
     std::string vadMode = "off";
     std::string speakerMode = "off";
     bool rejectUnknownWake = false;
-    bool speakerPreload = false;
+    bool speakerPreload = true;
     double threshold = 0.65;
     int64_t confirmMs = 40;
     int64_t dedupMs = 2000;

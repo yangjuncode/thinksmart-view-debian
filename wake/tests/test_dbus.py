@@ -147,6 +147,7 @@ settings = json.loads(defaults.stdout)
 assert settings['enabled'] is False, settings
 assert settings['vad_mode'] == 'off', settings
 assert settings['speaker_mode'] == 'off', settings
+assert settings['speaker_preload'] is True, settings
 assert settings['reject_unknown_wake'] is False, settings
 print('Wake1 --print-defaults reports the off defaults')
 

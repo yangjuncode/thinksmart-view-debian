@@ -1058,6 +1058,13 @@ void testSpeakerStore() {
     CHECK(reloaded.match("xiaohong", {0.0f, 1.0f, 0.0f, 0.0f}).status == wake::MatchStatus::Unknown);
     CHECK(reloaded.match("otherkeyword", {1.0f, 0.0f, 0.0f, 0.0f}).status == wake::MatchStatus::Unenrolled);
 
+    // append rejects samples that diverge from the existing template even on the first sample.
+    CHECK(reloaded.beginEnroll("dad", "Dad", "xiaohong", true, &error));
+    CHECK(!reloaded.enroll({0.0f, 1.0f, 0.0f, 0.0f}, &error));
+    CHECK_EQ(error, "outlier");
+    CHECK_EQ(reloaded.pendingSamples(), static_cast<size_t>(0));
+    reloaded.cancel();
+
     // append adds to the stored count; the other keyword of the member keeps its template.
     enroll(reloaded, "dad", "Dad", "xiaohong2", {0.0f, 1.0f, 0.0f, 0.0f});
     CHECK_EQ(reloaded.commit(&error), wake::SaveResult::Ok);

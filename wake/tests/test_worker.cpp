@@ -233,7 +233,7 @@ void testUnavailableAndFailing() {
     CHECK(worker.submit(jobOf(nowMs()), 2,
                         [failing] { return std::static_pointer_cast<wake::SpeakerEngine>(failing); }));
     CHECK(waitResult(worker, result));
-    CHECK(result && result->error == "unavailable");
+    CHECK(result && result->error == "embed failed");
     CHECK(failing->embeds.load() == 1);
 
     CHECK(worker.submit(jobOf(nowMs()), 3,

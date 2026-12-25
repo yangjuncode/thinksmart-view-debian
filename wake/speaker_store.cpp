@@ -498,6 +498,14 @@ bool SpeakerStore::enroll(const std::vector<float> &embedding, std::string *erro
         if (error) *error = "enough samples";
         return false;
     }
+    if (pending_->append) {
+        auto existing = entries_.find(key(pending_->speakerId, pending_->keywordId));
+        if (existing != entries_.end() && !existing->second.centroid.empty() &&
+            cosine(existing->second.centroid, normalised) < config_.outlierCosine) {
+            if (error) *error = "outlier";
+            return false;
+        }
+    }
     if (pending_->samples.size() >= 2) {
         std::vector<double> mean(normalised.size(), 0.0);
         for (const auto &sample : pending_->samples)

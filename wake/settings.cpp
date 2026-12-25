@@ -76,7 +76,7 @@ void validate(const Config &config, bool speakerAvailable, bool enrolled,
     if (config.vadMode != "off") throw std::runtime_error("unsupported vad_mode: " + config.vadMode);
     if (config.speakerMode != "off" && config.speakerMode != "on")
         throw std::runtime_error("unsupported speaker_mode: " + config.speakerMode);
-    if ((config.speakerMode == "on" || config.speakerPreload) && !speakerAvailable)
+    if (config.speakerMode == "on" && !speakerAvailable)
         throw std::runtime_error("speaker model unavailable");
     if (config.rejectUnknownWake) {
         if (config.speakerMode != "on") throw std::runtime_error("reject_unknown_wake requires speaker_mode=on");

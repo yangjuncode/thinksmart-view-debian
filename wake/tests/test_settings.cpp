@@ -116,7 +116,8 @@ void testValues() {
 
 void testSpeaker() {
     CHECK(!applies("{'speaker_mode': <'on'>}", false, false));
-    CHECK(!applies("{'speaker_preload': <true>}", false, false));
+    CHECK(applies("{'speaker_preload': <true>}", false, false));
+    CHECK(applies("{'speaker_preload': <false>}", false, false));
     CHECK(!applies("{'speaker_mode': <'on'>, 'reject_unknown_wake': <true>}", true, false));
     CHECK(applies("{'speaker_mode': <'on'>, 'reject_unknown_wake': <true>}", true, true));
     CHECK(!applies("{'reject_unknown_wake': <true>}", true, false));

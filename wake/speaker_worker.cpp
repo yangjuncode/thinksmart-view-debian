@@ -65,7 +65,7 @@ struct SpeakerWorker::State {
                     calls.fetch_add(1, std::memory_order_relaxed);
                     if (!engine->embed(taskPcm, embedding, &error)) {
                         embedding.clear();
-                        error = "unavailable";
+                        if (error.empty()) error = "unavailable";
                     }
                 }
             } catch (...) {

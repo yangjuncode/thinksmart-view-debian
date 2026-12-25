@@ -205,7 +205,8 @@ struct Daemon {
         }
         if (packageLoaded && package.speaker) {
             try {
-                PreparedSpeaker prepared = prepareSpeaker(package, raw, raw.speakerPreload, true);
+                PreparedSpeaker prepared =
+                    prepareSpeaker(package, raw, raw.speakerPreload && calibrationMatches(package, raw), true);
                 speakers = std::move(prepared.store);
                 preloaded = std::move(prepared.preloaded);
                 speakerBackendReady = true;
@@ -310,7 +311,7 @@ struct Daemon {
     }
 
     std::string speakerReport(const Config &cfg) const {
-        if (cfg.speakerMode != "on" && !cfg.speakerPreload) return {};
+        if (cfg.speakerMode != "on") return {};
         if (speakerAvailable(cfg)) return {};
         return "speaker model unavailable";
     }
@@ -777,7 +778,7 @@ struct Daemon {
         const bool onlyDisable = !next.enabled && sameExceptEnabled(config, next);
         const bool hasTemplate = hasKeywordTemplate(speakers.get(), next.keyword);
         if (!onlyDisable) {
-            const bool needsSpeaker = next.speakerMode == "on" || next.speakerPreload || next.rejectUnknownWake;
+            const bool needsSpeaker = next.speakerMode == "on" || next.rejectUnknownWake;
             if (needsSpeaker && !speakerAvailable(next)) {
                 if (package.calibrated && !calibrationMatches(package, next))
                     throw std::runtime_error(calibrationHint(package));
@@ -816,8 +817,9 @@ struct Daemon {
         }
         std::shared_ptr<SpeakerEngine> nextPreloaded = preloaded;
         if (speakerBackendReady && !onlyDisable) {
-            if (next.speakerPreload && !nextPreloaded) nextPreloaded = loadSpeakerEngine(package);
-            if (!next.speakerPreload) nextPreloaded.reset();
+            if (next.speakerPreload && speakerAvailable(next) && !nextPreloaded)
+                nextPreloaded = loadSpeakerEngine(package);
+            if (!next.speakerPreload || !speakerAvailable(next)) nextPreloaded.reset();
         }
         std::string error;
         if (!safePath(speakerDirectory, true) || !safePath(store.path(), false))
@@ -839,11 +841,12 @@ struct Daemon {
             next = loadPackage(modelsDirectory);
             bool backend = false;
             if (next.speaker) {
-                preparedSpeaker = prepareSpeaker(next, config, config.speakerPreload);
+                preparedSpeaker =
+                    prepareSpeaker(next, config, config.speakerPreload && calibrationMatches(next, config));
                 backend = true;
             }
             const bool calibratedNext = calibrationMatches(next, config) && backend;
-            const bool needsSpeaker = config.speakerMode == "on" || config.speakerPreload || config.rejectUnknownWake;
+            const bool needsSpeaker = config.speakerMode == "on" || config.rejectUnknownWake;
             if (needsSpeaker && !calibratedNext) throw std::runtime_error("speaker model unavailable");
             if (config.rejectUnknownWake &&
                 !hasKeywordTemplate(preparedSpeaker.store.get(), config.keyword))

@@ -563,7 +563,7 @@ static void snapshot(Voice *voice)
     reject = lookup_bool(voice->current, "reject_unknown_wake", FALSE);
     gtk_switch_set_active(voice->speaker, !strcmp(lookup_text(voice->current, "speaker_mode"), "on"));
     gtk_switch_set_active(voice->guest, !reject);
-    gtk_switch_set_active(voice->preload, lookup_bool(voice->current, "speaker_preload", FALSE));
+    gtk_switch_set_active(voice->preload, lookup_bool(voice->current, "speaker_preload", TRUE));
     populate_advanced(voice);
     sensitivity(voice);
     refresh_state(voice);
@@ -1038,6 +1038,8 @@ static void on_signal(GDBusConnection *bus, const char *sender, const char *path
     dict = g_variant_get_child_value(params, 0);
     voice->enabled_on = lookup_bool(dict, "Enabled", FALSE);
     voice->listening = lookup_bool(dict, "Listening", FALSE);
+    voice->calibrated = lookup_bool(dict, "Calibrated", voice->calibrated);
+    voice->speaker_ok = lookup_bool(dict, "SpeakerAvailable", voice->speaker_ok);
     {
         uint64_t previous = voice->speakers;
         bool was_enrolling = voice->enrolling;
@@ -1090,7 +1092,7 @@ static GVariant *collect(Voice *voice)
         g_variant_builder_add(&builder, "{sv}", "reject_unknown_wake", g_variant_new_boolean(reject));
         changed = TRUE;
     }
-    if (gtk_switch_get_active(voice->preload) != lookup_bool(voice->current, "speaker_preload", FALSE)) {
+    if (gtk_switch_get_active(voice->preload) != lookup_bool(voice->current, "speaker_preload", TRUE)) {
         g_variant_builder_add(&builder, "{sv}", "speaker_preload",
                               g_variant_new_boolean(gtk_switch_get_active(voice->preload)));
         changed = TRUE;
