@@ -319,7 +319,7 @@ static char *usb_setup_urls(void)
         for (guint i = 0; i < entries->len; i++) {
             char *entry = g_ptr_array_index(entries, i);
             char *tab = strchr(entry, '\t');
-            bool is_usb = tab && !strcmp(entry, "usb0");
+            bool is_usb = tab && (size_t)(tab - entry) == 4 && !strncmp(entry, "usb0", 4);
             if ((pass == 0) == is_usb) {
                 g_string_append_len(urls, tab + 1, strlen(tab + 1));
                 g_string_append_c(urls, '\n');

@@ -689,7 +689,8 @@ grep -q '^ExecStart=/usr/local/sbin/thinksmart-usbsetup$' "$V/etc/systemd/system
     && grep -q '^Requires=thinksmart-usbnet.service$' "$V/etc/systemd/system/thinksmart-usbsetup.service" \
     && grep -q '^Restart=no$' "$V/etc/systemd/system/thinksmart-usbsetup.service" \
     && grep -q '^BIND_ADDRESS = "0.0.0.0"$' "$V/usr/local/sbin/thinksmart-usbsetup" \
-    && ok "thinksmart-usbsetup.service: manual server on every interface, not enabled at boot" || no "thinksmart-usbsetup.service"
+    && ok "thinksmart-usbsetup.service: manual server on every interface" || no "thinksmart-usbsetup.service"
+st=$(enabled thinksmart-usbsetup.service); [ "$st" != enabled ] && ok "thinksmart-usbsetup not enabled at boot ($st)" || no "thinksmart-usbsetup: $st"
 
 echo "-- touch desktop"
 if grep -Eq '^desktop: labwc/(rofi/waybar|mobile)'  "$V/etc/thinksmart-version"; then

@@ -196,6 +196,12 @@ Settings in `/etc/default/thinksmart-setup`: `CONSOLE` (`auto`, `off`, `force`),
 the panel's top at the person's right, as on the ThinkSmart View's stand; `1`: at the left; `0`: plain text, not
 turned), `FALLBACK_MINUTES`.
 
+**On a `DESKTOP=1` image the desktop owns the screen and does not draw the setup yet**: labwc is DRM master, so the
+setup keeps its access point and page but cannot show the code and QR code (root can still read them with
+`thinksmart-setup status`). Configure Wi-Fi from the desktop's settings instead, or use the USB setup server
+(**Settings → USB**); the phone flow is meant for the headless image (`DESKTOP=0`), where the setup draws on
+`/dev/fb0` as described here.
+
 ## When nothing else is on the screen
 
 Once the setup has ended, and at every start, the screen shows the device's status, turned as the device stands

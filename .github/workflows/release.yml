@@ -182,13 +182,18 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/parts" && cd "$RUNNER_TEMP/artifacts"
           cp snd-soc-tas5782m-*/*.ko vcnl4000-*/*.ko venus-core-*/*.ko q6asm-*/*.ko s5kc505a-*/*.ko \
-             cd-18781y-camera-dtb/*.dtb mesa-freedreno-aarch64/*.deb wpe-webkit/*.deb "$RUNNER_TEMP/parts/"
+             cd-18781y-dtbs/*.dtb mesa-freedreno-aarch64/*.deb wpe-webkit/*.deb "$RUNNER_TEMP/parts/"
           ls -l "$RUNNER_TEMP/parts"
           cat > "$RUNNER_TEMP/generic.env" <<'X'
           GENERIC=1
           WEB=1
           AIRPLAY=1
           CAMERA=1
+          # the release image is the headless generic one: the desktop and the voice graph are not part of the
+          # CI artifacts, and the first-boot Wi-Fi setup owns the screen (DESKTOP=0 also enables thinksmart-console)
+          DESKTOP=0
+          VOICE_AEC=0
+          VOICE_TTS=0
           DEVICE_HOSTNAME=
           TIMEZONE=Etc/UTC
           PARTS_DIR=/job/parts

@@ -396,7 +396,9 @@ if [ -n "$SSH_AUTHORIZED_KEYS_FILE" ] && [ ! -s "$SSH_AUTHORIZED_KEYS_FILE" ]; t
     echo "SSH_AUTHORIZED_KEYS_FILE ($SSH_AUTHORIZED_KEYS_FILE) missing or empty" >&2
     exit 1
 fi
-if [ "$DESKTOP" = 0 ] && [ "$ALLOW_UNMANAGED" != 1 ] && [ -z "$SSH_AUTHORIZED_KEYS_FILE$ROOT_PASSWORD$CUSTOMIZE" ]; then
+# GENERIC=1 is exempt: its management entry is the first-boot Wi-Fi setup (thinksmart-setup), which is also why
+# it cannot hold preseeded keys or a password.
+if [ "$DESKTOP" = 0 ] && [ "$GENERIC" != 1 ] && [ "$ALLOW_UNMANAGED" != 1 ] && [ -z "$SSH_AUTHORIZED_KEYS_FILE$ROOT_PASSWORD$CUSTOMIZE" ]; then
     echo "DESKTOP=0 has no management entry: set SSH_AUTHORIZED_KEYS_FILE, ROOT_PASSWORD, CUSTOMIZE, or explicitly set ALLOW_UNMANAGED=1" >&2
     exit 1
 fi

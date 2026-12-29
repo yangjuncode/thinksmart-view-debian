@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: thinksmart-settings 1.0\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-14 16:54+0800\n"
+"POT-Creation-Date: 2026-12-29 17:16+0800\n"
 "PO-Revision-Date: 2026-12-14 00:00+0000\n"
 "Last-Translator: ThinkSmart View project\n"
 "Language-Team: Chinese\n"
@@ -14,152 +14,186 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
-#: src/thinksmart-settings.c:284 src/thinksmart-settings.c:930
-msgid "Keyboard"
-msgstr "键盘"
+#: src/thinksmart-settings.c:217
+msgid "Could not save language setting."
+msgstr "无法保存语言设置。"
 
-msgid "Input method"
-msgstr "输入法"
-
-msgid "Stock keyboard (wvkbd)"
-msgstr "原版键盘（wvkbd）"
-
-msgid "Touch keyboard (Pinyin / English)"
-msgstr "触屏键盘（拼音 / 英文）"
-
-msgid "Chinese and English suggestions"
-msgstr "中英文联想"
-
-msgid "Turn off suggestions to type letters without Pinyin conversion or English completion."
-msgstr "关闭后直接输入字母，不显示拼音候选和英文补全。"
-
+#: src/thinksmart-settings.c:744
 msgid "Touch keyboard is not installed"
 msgstr "未安装触屏键盘"
 
+#: src/thinksmart-settings.c:745
 msgid "Touch keyboard installation is incomplete"
 msgstr "触屏键盘安装不完整，请重新安装"
 
-msgid "Could not save keyboard settings"
-msgstr "无法保存键盘设置"
-
+#: src/thinksmart-settings.c:794 src/thinksmart-settings.c:804
 msgid "Could not apply keyboard settings"
 msgstr "键盘设置已保存，但应用失败"
 
+#: src/thinksmart-settings.c:814 src/thinksmart-settings.c:844
+msgid "Could not save keyboard settings"
+msgstr "无法保存键盘设置"
+
+#: src/thinksmart-settings.c:856
+msgid "Stock keyboard (wvkbd)"
+msgstr "原版键盘（wvkbd）"
+
+#: src/thinksmart-settings.c:856
+msgid "Touch keyboard (Pinyin / English)"
+msgstr "触屏键盘（拼音 / 英文）"
+
+#: src/thinksmart-settings.c:860
+msgid "Input method"
+msgstr "输入法"
+
+#: src/thinksmart-settings.c:861
+msgid "Chinese and English suggestions"
+msgstr "中英文联想"
+
+#: src/thinksmart-settings.c:862
+msgid ""
+"Turn off suggestions to type letters without Pinyin conversion or English "
+"completion."
+msgstr "关闭后直接输入字母，不显示拼音候选和英文补全。"
+
+#: src/thinksmart-settings.c:879 src/thinksmart-settings.c:1632
 msgid "Display"
 msgstr "显示"
 
-#: src/thinksmart-settings.c:289
+#: src/thinksmart-settings.c:884
+msgid "Language"
+msgstr "语言"
+
+#: src/thinksmart-settings.c:891
 msgid "Brightness"
 msgstr "亮度"
 
-#: src/thinksmart-settings.c:293
-msgid "30 seconds"
-msgstr "30 秒"
-
-#: src/thinksmart-settings.c:293
-msgid "1 minute"
-msgstr "1 分钟"
-
-#: src/thinksmart-settings.c:293
+#: src/thinksmart-settings.c:895
 msgid "2 minutes"
 msgstr "2 分钟"
 
-#: src/thinksmart-settings.c:293
+#: src/thinksmart-settings.c:895
 msgid "5 minutes"
 msgstr "5 分钟"
 
-#: src/thinksmart-settings.c:293
+#: src/thinksmart-settings.c:895
 msgid "10 minutes"
 msgstr "10 分钟"
 
-#: src/thinksmart-settings.c
+#: src/thinksmart-settings.c:896
 msgid "20 minutes"
 msgstr "20 分钟"
 
-#: src/thinksmart-settings.c
+#: src/thinksmart-settings.c:896
 msgid "30 minutes"
 msgstr "30 分钟"
 
-#: src/thinksmart-settings.c
+#: src/thinksmart-settings.c:896
 msgid "1 hour"
 msgstr "1 小时"
 
-#: src/thinksmart-settings.c
+#: src/thinksmart-settings.c:899
+msgid "Blank screen after"
+msgstr "自动息屏"
+
+#: src/thinksmart-settings.c:903
+msgid "Compositor DPMS first"
+msgstr "优先使用合成器 DPMS"
+
+#: src/thinksmart-settings.c:903
+msgid "Backlight only"
+msgstr "仅背光"
+
+#: src/thinksmart-settings.c:905
+msgid "Blanking method"
+msgstr "熄屏方式"
+
+#: src/thinksmart-settings.c:910
+msgid "Wake and hold while a person is near"
+msgstr "有人靠近时唤醒并保持亮屏"
+
+#: src/thinksmart-settings.c:914
+msgid "Proximity enter threshold"
+msgstr "接近进入阈值"
+
+#: src/thinksmart-settings.c:918
+msgid "Proximity exit threshold"
+msgstr "接近离开阈值"
+
+#: src/thinksmart-settings.c:921
+msgid "Volume keys"
+msgstr "音量键"
+
+#: src/thinksmart-settings.c:923 src/thinksmart-settings.c:924
+#: src/thinksmart-settings.c:925
+msgid "None"
+msgstr "无"
+
+#: src/thinksmart-settings.c:923 src/thinksmart-settings.c:924
+#: src/thinksmart-settings.c:925
+msgid "Home"
+msgstr "主页"
+
+#: src/thinksmart-settings.c:923 src/thinksmart-settings.c:924
+#: src/thinksmart-settings.c:925
+msgid "Settings"
+msgstr "设置"
+
+#: src/thinksmart-settings.c:923 src/thinksmart-settings.c:924
+#: src/thinksmart-settings.c:925
+msgid "Toggle screen"
+msgstr "切换屏幕"
+
+#: src/thinksmart-settings.c:923 src/thinksmart-settings.c:924
+#: src/thinksmart-settings.c:925
+msgid "Brightness up"
+msgstr "增加亮度"
+
+#: src/thinksmart-settings.c:923 src/thinksmart-settings.c:924
+#: src/thinksmart-settings.c:925
+msgid "Brightness down"
+msgstr "降低亮度"
+
+#: src/thinksmart-settings.c:923
+msgid "Volume up"
+msgstr "音量加"
+
+#: src/thinksmart-settings.c:924
+msgid "Volume down"
+msgstr "音量减"
+
+#: src/thinksmart-settings.c:928
+msgid "Volume Up"
+msgstr "音量加"
+
+#: src/thinksmart-settings.c:933
+msgid "Volume Down"
+msgstr "音量减"
+
+#: src/thinksmart-settings.c:938
+msgid "Both together"
+msgstr "同时按下"
+
+#: src/thinksmart-settings.c:945
+msgid "System volume"
+msgstr "系统音量"
+
+#: src/thinksmart-settings.c:967
 #, c-format
 msgid "%d ms"
 msgstr "%d 毫秒"
 
-#: src/thinksmart-settings.c:293
+#: src/thinksmart-settings.c:968
 msgid "Never"
 msgstr "从不"
 
-#: src/thinksmart-settings.c:295
-msgid "Blank screen after"
-msgstr "自动息屏"
+#: src/thinksmart-settings.c:968
+msgid "30 seconds"
+msgstr "30 秒"
 
-#: src/thinksmart-settings.c:299
-msgid "Compositor DPMS first"
-msgstr "优先使用合成器 DPMS"
-
-#: src/thinksmart-settings.c:299
-msgid "Backlight only"
-msgstr "仅背光"
-
-#: src/thinksmart-settings.c:301
-msgid "Blanking method"
-msgstr "熄屏方式"
-
-#: src/thinksmart-settings.c:306
-msgid "Wake and hold while a person is near"
-msgstr "有人靠近时唤醒并保持亮屏"
-
-#: src/thinksmart-settings.c:310
-msgid "Proximity enter threshold"
-msgstr "接近进入阈值"
-
-#: src/thinksmart-settings.c:314
-msgid "Proximity exit threshold"
-msgstr "接近离开阈值"
-
-#: src/thinksmart-settings.c:317
-msgid "Volume keys"
-msgstr "音量键"
-
-#: src/thinksmart-settings.c:319
-msgid "None"
-msgstr "无"
-
-#: src/thinksmart-settings.c:319
-msgid "Home"
-msgstr "主页"
-
-#: src/thinksmart-settings.c:319
-msgid "Settings"
-msgstr "设置"
-
-#: src/thinksmart-settings.c:319
-msgid "Toggle screen"
-msgstr "切换屏幕"
-
-#: src/thinksmart-settings.c:319
-msgid "Brightness up"
-msgstr "增加亮度"
-
-#: src/thinksmart-settings.c:319
-msgid "Brightness down"
-msgstr "降低亮度"
-
-#: src/thinksmart-settings.c:322
-msgid "Volume Up"
-msgstr "音量加"
-
-#: src/thinksmart-settings.c:327
-msgid "Volume Down"
-msgstr "音量减"
-
-#: src/thinksmart-settings.c:332
-msgid "Both together"
-msgstr "同时按下"
+#: src/thinksmart-settings.c:969
+msgid "1 minute"
+msgstr "1 分钟"
 
 #: src/thinksmart-settings.c:1003
 msgid "Setup server running. Open one of these addresses:"
@@ -174,569 +208,563 @@ msgid "USB connected. Server stopped."
 msgstr "USB 已连接。服务器已停止。"
 
 #: src/thinksmart-settings.c:1009
-msgid "No USB host connected. The server can still be started for Wi-Fi or LAN access."
+msgid ""
+"No USB host connected. The server can still be started for Wi-Fi or LAN "
+"access."
 msgstr "未连接 USB 主机。仍可启动服务器，通过 Wi-Fi 或局域网访问。"
 
 #: src/thinksmart-settings.c:1076
 msgid "USB setup server started. Its addresses are listed above."
 msgstr "USB 配置服务器已启动。地址见上方列表。"
 
-#: src/thinksmart-settings.c:411
+#: src/thinksmart-settings.c:1077
 msgid "USB setup server stopped."
 msgstr "USB 配置服务器已停止。"
 
-#: src/thinksmart-settings.c:414
+#: src/thinksmart-settings.c:1080
 msgid "Could not start the USB setup server."
 msgstr "无法启动 USB 配置服务器。"
 
-#: src/thinksmart-settings.c:415
+#: src/thinksmart-settings.c:1081
 msgid "Could not stop the USB setup server."
 msgstr "无法停止 USB 配置服务器。"
 
-#: src/thinksmart-settings.c:443
+#: src/thinksmart-settings.c:1110
 msgid "Could not run systemctl."
 msgstr "无法运行 systemctl。"
 
-#: src/thinksmart-settings.c:452
+#: src/thinksmart-settings.c:1119
 msgid "Starting the USB setup server…"
 msgstr "正在启动 USB 配置服务器…"
 
-#: src/thinksmart-settings.c:452
+#: src/thinksmart-settings.c:1119
 msgid "Stopping the USB setup server…"
 msgstr "正在停止 USB 配置服务器…"
 
-#: src/thinksmart-settings.c:481
+#: src/thinksmart-settings.c:1148
 msgid "USB setup"
 msgstr "USB 配置"
 
-#: src/thinksmart-settings.c:484
+#: src/thinksmart-settings.c:1151
 msgid ""
-"Start a small HTTP server on every interface: the direct USB link, Wi-Fi "
-"and the LAN. Open one of the addresses shown above from a computer or phone "
-"to configure Wi-Fi, the root password and ssh public keys. Initial setup "
-"needs no password; after completion the root password is required."
-msgstr "在所有接口上启动一个小型 HTTP 服务器：直连 USB 链路、Wi-Fi 和局域网。请用电脑或手机打开上方显示的地址之一，配置 Wi-Fi、root 密码和 ssh 公钥。首次初始化不需要密码；完成后需要 root 密码。"
+"Start a small HTTP server on every interface: the direct USB link, Wi-Fi and "
+"the LAN. Open one of the addresses shown above from a computer or phone to "
+"configure Wi-Fi, the root password and ssh public keys. Initial setup needs "
+"no password; after completion the root password is required."
+msgstr ""
+"在所有接口上启动一个小型 HTTP 服务器：直连 USB 链路、Wi-Fi 和局域网。请用电脑"
+"或手机打开上方显示的地址之一，配置 Wi-Fi、root 密码和 ssh 公钥。首次初始化不"
+"需要密码；完成后需要 root 密码。"
 
-#: src/thinksmart-settings.c:495
+#: src/thinksmart-settings.c:1162
 msgid "Start USB setup server"
 msgstr "启动 USB 配置服务器"
 
-#: src/thinksmart-settings.c:496
+#: src/thinksmart-settings.c:1163
 msgid "Stop USB setup server"
 msgstr "停止 USB 配置服务器"
 
-#: src/thinksmart-settings.c:640
+#: src/thinksmart-settings.c:1308
 msgid "open"
 msgstr "开放"
 
-#: src/thinksmart-settings.c:641
+#: src/thinksmart-settings.c:1309
 msgid "  connected"
 msgstr "  已连接"
 
-#: src/thinksmart-settings.c:659
+#: src/thinksmart-settings.c:1327
 msgid "Connected. Tap a network to change it."
 msgstr "已连接。点按网络可更改。"
 
-#: src/thinksmart-settings.c:659
+#: src/thinksmart-settings.c:1327
 msgid "Tap a network to connect."
 msgstr "点按网络进行连接。"
 
-#: src/thinksmart-settings.c:683
+#: src/thinksmart-settings.c:1358
 msgid "Wi-Fi rescan failed."
 msgstr "Wi-Fi 重新扫描失败。"
 
-#: src/thinksmart-settings.c:688
+#: src/thinksmart-settings.c:1364
 msgid "Wi-Fi scan failed."
 msgstr "Wi-Fi 扫描失败。"
 
-#: src/thinksmart-settings.c:691
+#: src/thinksmart-settings.c:1367
 msgid "Connected."
 msgstr "已连接。"
 
-#: src/thinksmart-settings.c:694
+#: src/thinksmart-settings.c:1370
 msgid "Connection failed."
 msgstr "连接失败。"
 
-#: src/thinksmart-settings.c:722
+#: src/thinksmart-settings.c:1399
 msgid "Could not start NetworkManager."
 msgstr "无法启动 NetworkManager。"
 
-#: src/thinksmart-settings.c:734
+#: src/thinksmart-settings.c:1412
 msgid "Scanning Wi-Fi networks…"
 msgstr "正在扫描 Wi-Fi 网络…"
 
-#: src/thinksmart-settings.c:767
+#: src/thinksmart-settings.c:1449
 msgid "Enter a network name."
 msgstr "请输入网络名称。"
 
-#: src/thinksmart-settings.c:780
+#: src/thinksmart-settings.c:1462
 msgid "Connecting…"
 msgstr "正在连接…"
 
-#: src/thinksmart-settings.c:814
+#: src/thinksmart-settings.c:1502
 msgid "Connect to Wi-Fi"
 msgstr "连接 Wi-Fi"
 
-#: src/thinksmart-settings.c:824
+#: src/thinksmart-settings.c:1513
 msgid "Network"
 msgstr "网络"
 
-#: src/thinksmart-settings.c:828
+#: src/thinksmart-settings.c:1517
 msgid "Password (leave empty for an open network)"
 msgstr "密码（开放网络请留空）"
 
-#: src/thinksmart-settings.c:836
+#: src/thinksmart-settings.c:1525 src/settings-voice.c:1695
+#: src/settings-voice.c:2218
 msgid "Cancel"
 msgstr "取消"
 
-#: src/thinksmart-settings.c:837
+#: src/thinksmart-settings.c:1526
 msgid "Connect"
 msgstr "连接"
 
-#: src/thinksmart-settings.c:862 src/thinksmart-settings.c:931
+#: src/thinksmart-settings.c:1551 src/thinksmart-settings.c:1633
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
 
-#: src/thinksmart-settings.c:864
+#: src/thinksmart-settings.c:1553
 msgid "Scan"
 msgstr "扫描"
 
-#: src/thinksmart-settings.c:921
+#: src/thinksmart-settings.c:1623
 msgid "ThinkSmart Settings"
 msgstr "ThinkSmart 设置"
 
-#: src/thinksmart-settings.c:932
+#: src/thinksmart-settings.c:1634
 msgid "USB"
 msgstr "USB"
 
-#: src/thinksmart-settings.c:1221 src/settings-voice.c:686
+#: src/thinksmart-settings.c:1635
+msgid "Keyboard"
+msgstr "键盘"
+
+#: src/thinksmart-settings.c:1637 src/settings-voice.c:2319
 msgid "Voice"
 msgstr "语音"
 
-#: src/settings-voice.c:687
-msgid "Wake word"
-msgstr "语音唤醒"
-
-#: src/settings-voice.c:688
-msgid "Keyword"
-msgstr "唤醒词"
-
-#: src/settings-voice.c:689
-msgid "Sensitivity threshold"
-msgstr "灵敏度阈值"
-
-#: src/settings-voice.c:690
-msgid "A lower threshold reacts to softer speech but also to more noise."
-msgstr "阈值越低越容易响应轻声，也更容易被噪声触发。"
-
-#: src/settings-voice.c:188
+#: src/settings-voice.c:455
 msgid "Service not running"
 msgstr "服务未运行"
 
-#: src/settings-voice.c:190
-msgid "Listening now"
-msgstr "正在监听"
-
-#: src/settings-voice.c:190
-msgid "Not listening"
-msgstr "未监听"
-
-#: src/settings-voice.c:192
+#: src/settings-voice.c:457
 msgid "On"
 msgstr "已开启"
 
-#: src/settings-voice.c:192
+#: src/settings-voice.c:457
 msgid "Off"
 msgstr "已关闭"
 
-#: src/settings-voice.c:196
+#: src/settings-voice.c:458
+msgid "Listening now"
+msgstr "正在监听"
+
+#: src/settings-voice.c:458
+msgid "Not listening"
+msgstr "未监听"
+
+#: src/settings-voice.c:468
 msgid "The wake word service is not running, so nothing can be changed."
 msgstr "唤醒服务未运行，无法修改设置。"
 
-#: src/settings-voice.c:199
-msgid "The installed model has no calibrated speaker boundaries, so family voiceprints are unavailable."
-msgstr "当前模型未校准声纹边界，家庭声纹不可用。"
-
-#: src/settings-voice.c:201
-msgid "No voiceprint is enrolled yet. Enroll one on the device first."
-msgstr "尚未登记声纹，请先在设备上完成登记。"
-
-#: src/settings-voice.c:203
-msgid "Only the energy gate is in use: no separate speech detector is installed."
-msgstr "当前仅使用能量门控，未安装独立的语音检测器。"
-
-#: src/settings-voice.c:694
-msgid "Family voiceprints"
-msgstr "家庭声纹"
-
-#: src/settings-voice.c:695
-msgid "Recognize family voices"
-msgstr "识别家庭声纹"
-
-#: src/settings-voice.c:696
-msgid "Allow guests to wake it"
-msgstr "允许访客唤醒"
-
-#: src/settings-voice.c:697
-msgid "Keep the voice model in memory"
-msgstr "声纹模型常驻内存"
-
-#: src/settings-voice.c:229
-msgid "The voiceprint model or database is unavailable."
-msgstr "声纹模型或声纹库不可用。"
-
-#: src/settings-voice.c:313
-msgid "Confirmation window (ms)"
-msgstr "确认时长（毫秒）"
-
-#: src/settings-voice.c:315
-msgid "Repeat suppression (ms)"
-msgstr "重复唤醒抑制时长（毫秒）"
-
-#: src/settings-voice.c:317
-msgid "Energy gate level (dBFS)"
-msgstr "能量门限（dBFS）"
-
-#: src/settings-voice.c:319
-msgid "Audio kept before speech (ms)"
-msgstr "起音前预留时长（毫秒）"
-
-#: src/settings-voice.c:321
-msgid "Gate hold after speech (ms)"
-msgstr "静音后保持时长（毫秒）"
-
-#: src/settings-voice.c:323
-msgid "Voice match threshold"
-msgstr "声纹匹配阈值"
-
-#: src/settings-voice.c:325
-msgid "Minimum gap between candidates"
-msgstr "前两名最小分差"
-
-#: src/settings-voice.c:327
-msgid "Shortest keyword (ms)"
-msgstr "唤醒词最短时长（毫秒）"
-
-#: src/settings-voice.c:329
-msgid "Longest keyword (ms)"
-msgstr "唤醒词最长时长（毫秒）"
-
-#: src/settings-voice.c:331
-msgid "Shortest voiced part (ms)"
-msgstr "最短有效语音（毫秒）"
-
-#: src/settings-voice.c:700
-msgid "Advanced"
-msgstr "高级"
-
-#: src/settings-voice.c:706
-msgid "Recommended values"
-msgstr "推荐值"
-
-#: src/settings-voice.c:705
-msgid "Apply"
-msgstr "应用"
-
-#: src/settings-voice.c:583
-msgid "Nothing changed."
-msgstr "没有改动。"
-
-#: src/settings-voice.c:512
-msgid "Applied."
-msgstr "已应用。"
-
-#: src/settings-voice.c:515
-msgid "The service rejected these settings."
-msgstr "服务拒绝了这些设置。"
-
-#: src/settings-voice.c:358
-msgid "Could not read the wake word service."
-msgstr "无法读取唤醒服务。"
-
-#: src/settings-voice.c:630
-msgid "Load recommended values?"
-msgstr "载入推荐值？"
-
-#: src/settings-voice.c:632
-msgid "Thresholds and timing return to the model defaults. Enrolled voiceprints are kept."
-msgstr "阈值与时序将恢复为模型默认值，已登记的声纹会保留。"
-
-#: src/settings-voice.c:626
-msgid "Load"
-msgstr "载入"
-
-#: src/settings-voice.c
-msgid "Saved."
-msgstr "已保存。"
-
-#: src/settings-voice.c:1418
-msgid "Members"
-msgstr "成员"
-
-#: src/settings-voice.c:1434
-msgid "Member"
-msgstr "成员"
-
-#: src/settings-voice.c:1026
-msgid "New member…"
-msgstr "新成员…"
-
-#: src/settings-voice.c:1422 src/settings-voice.c:1435
-msgid "Name"
-msgstr "姓名"
-
-#: src/settings-voice.c:1423 src/settings-voice.c:1436
-msgid "Identifier"
-msgstr "标识"
-
-#: src/settings-voice.c:1437
-msgid "Samples"
-msgstr "样本数"
-
-#: src/settings-voice.c:1427
-msgid "Enroll"
-msgstr "录入"
-
-#: src/settings-voice.c:1429
-msgid "Re-enroll"
-msgstr "重录"
-
-#: src/settings-voice.c:1428
-msgid "Save voiceprint"
-msgstr "保存声纹"
-
-#: src/settings-voice.c:1432
-msgid "Cancel enrollment"
-msgstr "取消录入"
-
-#: src/settings-voice.c:1433
-msgid "Delete member"
-msgstr "删除成员"
-
-#: src/settings-voice.c:1431
-msgid "Replace the template of the selected member for this keyword."
-msgstr "用本次录音替换所选成员在这个唤醒词上的模板。"
-
-#: src/settings-voice.c:1055
-msgid "Voiceprint saved."
-msgstr "声纹已保存。"
-
-#: src/settings-voice.c:1055
-msgid "Enrollment ended."
-msgstr "录入已结束。"
-
-#: src/settings-voice.c:1074
-msgid "No keyword was heard. Say the wake word again."
-msgstr "没有听到唤醒词，请重新说出唤醒词。"
-
-#: src/settings-voice.c:1076
-msgid "Enrollment rejected: %s"
-msgstr "录入被拒绝：%s"
-
-#: src/settings-voice.c:1078
-msgid "Samples %u of %u"
-msgstr "样本 %u / %u"
-
-#: src/settings-voice.c:1171
-msgid "Apply the selected keyword before enrolling with it."
-msgstr "请先应用所选唤醒词，再用它录入。"
-
-#: src/settings-voice.c:1175
-msgid "Enter a name and an identifier first."
-msgstr "请先填写姓名和标识。"
-
-#: src/settings-voice.c:1179
-msgid "Select an existing member to enroll again."
-msgstr "请选择一个已有成员后重录。"
-
-#: src/settings-voice.c:1186
-msgid "This identifier is already used by another member."
-msgstr "该标识已被其他成员使用。"
-
-#: src/settings-voice.c:1298
-msgid "The service refused to delete this member."
-msgstr "服务拒绝删除该成员。"
-
-#: src/settings-voice.c:1312
-msgid "Delete"
-msgstr "删除"
-
-#: src/settings-voice.c:1324
-msgid "Delete this voiceprint?"
-msgstr "删除这个声纹？"
-
-#: src/settings-voice.c:1320
-msgid "This is the last template for the current keyword while members only wake it. Allow guests first or enroll another member."
-msgstr "当前唤醒词只剩这一个模板，且已设置为仅成员可唤醒。请先允许访客，或先录入其他成员。"
-
-#: src/settings-voice.c
-msgid "Import wake word"
-msgstr "导入唤醒词"
-
-#: src/settings-voice.c
-msgid "Wake word packages"
-msgstr "唤醒词包"
-
-#: src/settings-voice.c
-msgid "Imported %s. Select it to use it."
-msgstr "已导入 %s。在列表中选择即可生效。"
-
-#: src/settings-voice.c
-msgid "Could not import the wake word."
-msgstr "无法导入该唤醒词。"
-
-#: src/settings-voice.c
-msgid "The file is empty."
-msgstr "文件为空。"
-
-#: src/settings-voice.c
-msgid "The file is too large."
-msgstr "文件过大。"
-
-#: src/settings-voice.c
-msgid "The file is not a usable wake word package."
-msgstr "该文件不是可用的唤醒词包。"
-
-#: src/settings-voice.c
-msgid "Could not read the file."
-msgstr "无法读取该文件。"
-
-#: src/settings-voice.c
-msgid "The service is not running."
-msgstr "服务未运行。"
-
-#: src/settings-voice.c
-msgid "The wake word cannot be imported right now."
-msgstr "当前无法导入唤醒词。"
-
-#: src/settings-voice.c
-msgid "This wake word needs family recognition and keeping the model in memory off. Turn them off first."
-msgstr "该唤醒词要求先关闭家庭识别与常驻内存。"
-
-#: src/settings-voice.c
-msgid "Wake word name unavailable"
-msgstr "唤醒词名称不可用"
-
-#: src/settings-voice.c
+#: src/settings-voice.c:471
 msgid "Incompatible voiceprints were set aside. Enroll family voices again."
 msgstr "已隔离不兼容的声纹数据。请重新录入家人声纹。"
 
-#: src/thinksmart-settings.c
-msgid "Language"
-msgstr "语言"
+#: src/settings-voice.c:474
+msgid ""
+"Only enrolled family members can wake it. Allow guests first or enroll a "
+"family member."
+msgstr "只有已录入的家人才能唤醒。请先允许访客，或录入一位家人。"
 
-#: src/thinksmart-settings.c
-msgid "Could not save language setting."
-msgstr "无法保存语言设置。"
+#: src/settings-voice.c:477
+msgid ""
+"The installed model has no calibrated speaker boundaries, so family "
+"voiceprints are unavailable."
+msgstr "当前模型未校准声纹边界，家庭声纹不可用。"
 
-#: src/settings-voice.c
+#: src/settings-voice.c:479
+msgid "The voiceprint model or database is unavailable."
+msgstr "声纹模型或声纹库不可用。"
+
+#: src/settings-voice.c:481
+msgid "No voiceprint is enrolled yet. Enroll one on the device first."
+msgstr "尚未登记声纹，请先在设备上完成登记。"
+
+#: src/settings-voice.c:484
+msgid ""
+"Only the energy gate is in use: no separate speech detector is installed."
+msgstr "当前仅使用能量门控，未安装独立的语音检测器。"
+
+#: src/settings-voice.c:636
+msgid "Confirmation window (ms)"
+msgstr "确认时长（毫秒）"
+
+#: src/settings-voice.c:638
+msgid "Repeat suppression (ms)"
+msgstr "重复唤醒抑制时长（毫秒）"
+
+#: src/settings-voice.c:640
+msgid "Energy gate level (dBFS)"
+msgstr "能量门限（dBFS）"
+
+#: src/settings-voice.c:642
+msgid "Audio kept before speech (ms)"
+msgstr "起音前预留时长（毫秒）"
+
+#: src/settings-voice.c:644
+msgid "Gate hold after speech (ms)"
+msgstr "静音后保持时长（毫秒）"
+
+#: src/settings-voice.c:646
+msgid "Voice match threshold"
+msgstr "声纹匹配阈值"
+
+#: src/settings-voice.c:648
+msgid "Minimum gap between candidates"
+msgstr "前两名最小分差"
+
+#: src/settings-voice.c:650
+msgid "Shortest keyword (ms)"
+msgstr "唤醒词最短时长（毫秒）"
+
+#: src/settings-voice.c:652
+msgid "Longest keyword (ms)"
+msgstr "唤醒词最长时长（毫秒）"
+
+#: src/settings-voice.c:654
+msgid "Shortest voiced part (ms)"
+msgstr "最短有效语音（毫秒）"
+
+#: src/settings-voice.c:732
+msgid "Wake word name unavailable"
+msgstr "唤醒词名称不可用"
+
+#: src/settings-voice.c:820
+msgid "Could not read the wake word service."
+msgstr "无法读取唤醒服务。"
+
+#: src/settings-voice.c:1016
+msgid "Could not load wake words."
+msgstr "无法加载唤醒词列表。"
+
+#: src/settings-voice.c:1080
+msgid "Could not save the wake word."
+msgstr "无法保存唤醒词。"
+
+#: src/settings-voice.c:1093 src/settings-voice.c:1360
+msgid "Saved."
+msgstr "已保存。"
+
+#: src/settings-voice.c:1118
+msgid "Could not delete the wake word."
+msgstr "无法删除唤醒词。"
+
+#: src/settings-voice.c:1128
+msgid "Deleted."
+msgstr "已删除。"
+
+#: src/settings-voice.c:1154
+msgid "Enter a wake word first."
+msgstr "请先输入唤醒词。"
+
+#: src/settings-voice.c:1228 src/settings-voice.c:2295
+msgid "Manage wake words"
+msgstr "管理唤醒词"
+
+#: src/settings-voice.c:1251
+msgid "New wake word"
+msgstr "新建唤醒词"
+
+#: src/settings-voice.c:1259
+msgid "e.g. 小红小红"
+msgstr "例如：小红小红"
+
+#: src/settings-voice.c:1261
+msgid "Leave empty to auto-generate"
+msgstr "留空则根据中文自动生成"
+
+#: src/settings-voice.c:1262
+msgid "Supports Chinese auto-conversion or numbered pinyin (e.g. xiao3 hong2)."
+msgstr "支持中文自动转拼音，也可手动填写数字声调拼音（如 xiao3 hong2）。"
+
+#: src/settings-voice.c:1270 src/settings-voice.c:2218
+msgid "Delete"
+msgstr "删除"
+
+#: src/settings-voice.c:1272
+msgid "Save"
+msgstr "保存"
+
+#: src/settings-voice.c:1274
+msgid "Close"
+msgstr "关闭"
+
+#: src/settings-voice.c:1279 src/settings-voice.c:2330
+msgid "Wake word"
+msgstr "语音唤醒"
+
+#: src/settings-voice.c:1281
+msgid "Pinyin (optional)"
+msgstr "拼音（可选）"
+
+#: src/settings-voice.c:1374
+msgid "The service rejected these settings."
+msgstr "服务拒绝了这些设置。"
+
+#: src/settings-voice.c:1449
 #, c-format
 msgid "Detected: %s (%s)"
 msgstr "已检测到：%s（%s）"
 
-#: src/settings-voice.c
+#: src/settings-voice.c:1454
 msgid "Checking voiceprint…"
 msgstr "声纹识别中…"
 
-#: src/settings-voice.c
+#: src/settings-voice.c:1468
 #, c-format
 msgid "Identified: %s (%.2f)"
 msgstr "已识别：%s（%.2f）"
 
-#: src/settings-voice.c
+#: src/settings-voice.c:1470
 #, c-format
 msgid "Identified: %s"
 msgstr "已识别：%s"
 
-#: src/settings-voice.c
-msgid "Voiceprint not recognized"
-msgstr "未识别出声纹"
-
-#: src/settings-voice.c
+#: src/settings-voice.c:1473
 msgid "Voiceprint ambiguous"
 msgstr "声纹无法区分"
 
-#: src/settings-voice.c
-msgid "Only enrolled family members can wake it. Allow guests first or enroll a family member."
-msgstr "只有已录入的家人才能唤醒。请先允许访客，或录入一位家人。"
+#: src/settings-voice.c:1475
+msgid "Voiceprint not recognized"
+msgstr "未识别出声纹"
 
-msgid "Volume up"
-msgstr "音量加"
+#: src/settings-voice.c:1695
+msgid "Load"
+msgstr "载入"
 
-msgid "Volume down"
-msgstr "音量减"
+#: src/settings-voice.c:1700
+msgid "Load recommended values?"
+msgstr "载入推荐值？"
 
-msgid "System volume"
-msgstr "系统音量"
+#: src/settings-voice.c:1702
+msgid ""
+"Thresholds and timing return to the model defaults. Enrolled voiceprints are "
+"kept."
+msgstr "阈值与时序将恢复为模型默认值，已登记的声纹会保留。"
 
-#: src/settings-voice.c
+#: src/settings-voice.c:1932
+msgid "New member…"
+msgstr "新成员…"
+
+#: src/settings-voice.c:1961
+msgid "Voiceprint saved."
+msgstr "声纹已保存。"
+
+#: src/settings-voice.c:1961
+msgid "Enrollment ended."
+msgstr "录入已结束。"
+
+#: src/settings-voice.c:1980
+msgid "No keyword was heard. Say the wake word again."
+msgstr "没有听到唤醒词，请重新说出唤醒词。"
+
+#: src/settings-voice.c:1982
+#, c-format
+msgid "Enrollment rejected: %s"
+msgstr "录入被拒绝：%s"
+
+#: src/settings-voice.c:1984
+#, c-format
+msgid "Samples %u of %u"
+msgstr "样本 %u / %u"
+
+#: src/settings-voice.c:2077
+msgid "Apply the selected keyword before enrolling with it."
+msgstr "请先应用所选唤醒词，再用它录入。"
+
+#: src/settings-voice.c:2081
+msgid "Enter a name and an identifier first."
+msgstr "请先填写姓名和标识。"
+
+#: src/settings-voice.c:2085
+msgid "Select an existing member to enroll again."
+msgstr "请选择一个已有成员后重录。"
+
+#: src/settings-voice.c:2092
+msgid "This identifier is already used by another member."
+msgstr "该标识已被其他成员使用。"
+
+#: src/settings-voice.c:2204
+msgid "The service refused to delete this member."
+msgstr "服务拒绝删除该成员。"
+
+#: src/settings-voice.c:2226
+msgid ""
+"This is the last template for the current keyword while members only wake "
+"it. Allow guests first or enroll another member."
+msgstr ""
+"当前唤醒词只剩这一个模板，且已设置为仅成员可唤醒。请先允许访客，或先录入其他"
+"成员。"
+
+#: src/settings-voice.c:2230
+msgid "Delete this voiceprint?"
+msgstr "删除这个声纹？"
+
+#: src/settings-voice.c:2331
 msgid "Play sound when detected"
 msgstr "检测到唤醒词时播放提示音"
 
-#: src/settings-voice.c
+#: src/settings-voice.c:2332
 msgid "Debug wake word"
 msgstr "调试唤醒词"
 
-#: src/settings-voice.c
+#: src/settings-voice.c:2335
+msgid "Keyword"
+msgstr "唤醒词"
+
+#: src/settings-voice.c:2341
 msgid "Trigger threshold"
 msgstr "触发阈值"
 
-#: src/settings-voice.c
+#: src/settings-voice.c:2342
 msgid "Keyword boost score"
 msgstr "唤醒词加权"
 
-#: src/settings-voice.c
-msgid "Lower threshold or higher boost score makes waking easier; adjust if false triggers occur."
+#: src/settings-voice.c:2343
+msgid ""
+"Lower threshold or higher boost score makes waking easier; adjust if false "
+"triggers occur."
 msgstr "降低阈值或提高加权更容易唤醒；若出现误唤醒请适当调高阈值或降低加权。"
 
-#: src/settings-voice.c
-msgid "Manage wake words"
-msgstr "管理唤醒词"
+#: src/settings-voice.c:2346
+msgid "Family voiceprints"
+msgstr "家庭声纹"
 
-#: src/settings-voice.c
-msgid "New wake word"
-msgstr "新建唤醒词"
+#: src/settings-voice.c:2347
+msgid "Recognize family voices"
+msgstr "识别家庭声纹"
 
-#: src/settings-voice.c
-msgid "Pinyin (optional)"
-msgstr "拼音（可选）"
+#: src/settings-voice.c:2348
+msgid "Allow guests to wake it"
+msgstr "允许访客唤醒"
 
-#: src/settings-voice.c
-msgid "e.g. 小红小红"
-msgstr "例如：小红小红"
+#: src/settings-voice.c:2349
+msgid "Keep the voice model in memory"
+msgstr "声纹模型常驻内存"
 
-#: src/settings-voice.c
-msgid "Leave empty to auto-generate"
-msgstr "留空则根据中文自动生成"
+#: src/settings-voice.c:2355
+msgid "Members"
+msgstr "成员"
 
-#: src/settings-voice.c
-msgid "Supports Chinese auto-conversion or numbered pinyin (e.g. xiao3 hong2)."
-msgstr "支持中文自动转拼音，也可手动填写数字声调拼音（如 xiao3 hong2）。"
+#: src/settings-voice.c:2369 src/settings-voice.c:2382
+msgid "Name"
+msgstr "姓名"
 
-#: src/settings-voice.c
-msgid "Enter a wake word first."
-msgstr "请先输入唤醒词。"
+#: src/settings-voice.c:2370 src/settings-voice.c:2383
+msgid "Identifier"
+msgstr "标识"
 
-#: src/settings-voice.c
-msgid "Could not load wake words."
-msgstr "无法加载唤醒词列表。"
+#: src/settings-voice.c:2374
+msgid "Enroll"
+msgstr "录入"
 
-#: src/settings-voice.c
-msgid "Could not save the wake word."
-msgstr "无法保存唤醒词。"
+#: src/settings-voice.c:2375
+msgid "Save voiceprint"
+msgstr "保存声纹"
 
-#: src/settings-voice.c
-msgid "Could not delete the wake word."
-msgstr "无法删除唤醒词。"
+#: src/settings-voice.c:2376
+msgid "Re-enroll"
+msgstr "重录"
 
-#: src/settings-voice.c
-msgid "Deleted."
-msgstr "已删除。"
+#: src/settings-voice.c:2378
+msgid "Replace the template of the selected member for this keyword."
+msgstr "用本次录音替换所选成员在这个唤醒词上的模板。"
 
-#: src/settings-voice.c
-msgid "Save"
-msgstr "保存"
+#: src/settings-voice.c:2379
+msgid "Cancel enrollment"
+msgstr "取消录入"
 
-#: src/settings-voice.c
-msgid "Close"
-msgstr "关闭"
+#: src/settings-voice.c:2380
+msgid "Delete member"
+msgstr "删除成员"
+
+#: src/settings-voice.c:2381
+msgid "Member"
+msgstr "成员"
+
+#: src/settings-voice.c:2384
+msgid "Samples"
+msgstr "样本数"
+
+#: src/settings-voice.c:2402
+msgid "Advanced"
+msgstr "高级"
+
+#: src/settings-voice.c:2407
+msgid "Recommended values"
+msgstr "推荐值"
+
+#~ msgid "Sensitivity threshold"
+#~ msgstr "灵敏度阈值"
+
+#~ msgid "A lower threshold reacts to softer speech but also to more noise."
+#~ msgstr "阈值越低越容易响应轻声，也更容易被噪声触发。"
+
+#~ msgid "Apply"
+#~ msgstr "应用"
+
+#~ msgid "Nothing changed."
+#~ msgstr "没有改动。"
+
+#~ msgid "Applied."
+#~ msgstr "已应用。"
+
+#~ msgid "Import wake word"
+#~ msgstr "导入唤醒词"
+
+#~ msgid "Wake word packages"
+#~ msgstr "唤醒词包"
+
+#~ msgid "Imported %s. Select it to use it."
+#~ msgstr "已导入 %s。在列表中选择即可生效。"
+
+#~ msgid "Could not import the wake word."
+#~ msgstr "无法导入该唤醒词。"
+
+#~ msgid "The file is empty."
+#~ msgstr "文件为空。"
+
+#~ msgid "The file is too large."
+#~ msgstr "文件过大。"
+
+#~ msgid "The file is not a usable wake word package."
+#~ msgstr "该文件不是可用的唤醒词包。"
+
+#~ msgid "Could not read the file."
+#~ msgstr "无法读取该文件。"
+
+#~ msgid "The service is not running."
+#~ msgstr "服务未运行。"
+
+#~ msgid "The wake word cannot be imported right now."
+#~ msgstr "当前无法导入唤醒词。"
+
+#~ msgid ""
+#~ "This wake word needs family recognition and keeping the model in memory "
+#~ "off. Turn them off first."
+#~ msgstr "该唤醒词要求先关闭家庭识别与常驻内存。"

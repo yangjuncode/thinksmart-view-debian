@@ -120,7 +120,10 @@ jobs:
               return sorted(x for x in re.findall(r'^msgid "((?:[^"\\]|\\.)*)"$', text, re.M) if x)
           assert ids("desktop/po/thinksmart-settings.pot") == ids("desktop/po/zh_CN.po"), "gettext catalogs out of sync"
           PY
-          test ! grep -q '^#, fuzzy' desktop/po/zh_CN.po
+          if grep -q '^#, fuzzy' desktop/po/zh_CN.po; then
+            echo "desktop/po/zh_CN.po has fuzzy entries" >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: thinksmart-desktop-aarch64
