@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
 # Manually started from thinksmart-settings. It is deliberately not enabled at boot: port 8080 exists only while
-# someone at the device asks for USB setup and a USB host is connected.
+# someone at the device asks for setup. It binds every interface: the USB recovery link, Wi-Fi and the LAN.
 [Unit]
 Description=USB setup HTTP server
 Documentation=man:systemd.service(5)

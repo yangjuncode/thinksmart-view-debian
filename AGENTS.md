@@ -33,13 +33,24 @@ Flashing over EDL can make the device unbootable, and only the full backup bring
 | `docs/boot.md`, `docs/hardware.md`, `docs/known-issues.md` | what is in the system, what works, what does not |
 | `image/build.sh` | builds the image (root); `image/verify.sh` checks it read-only (build.sh runs it) |
 | `image/fetch-parts.sh` | copies kernel parts from a device running postmarketOS 7.1.3 |
+| `image/fetch-parts-mirror.sh` | the same parts without a device, from pinned postmarketOS packages; the initramfs is generated (3.12; one generic image booted with it on one device) |
+| `GENERIC=1` in `config.env` | image with no Wi-Fi profile, keys, password, host keys or machine-id (made at the first boot); `image/rootfs-generic/`; booted and set up on one device |
+| `thinksmart-console.service`, `image/rootfs/usr/local/sbin/thinksmart-console` | the screen when no application has it: status (network, address, ssh line), in `fbterm` turned as the device stands, in place of `getty@tty1`; `thinksmart-console-back` puts it back when an application stops (`docs/wifi-setup.md`, "When nothing else is on the screen") |
+| `docs/redistribution.md` | licences of what a built image contains and where its source is (not legal advice); a generic image is published with each release, an image built with someone's settings never is |
+| `.github/workflows/release.yml`, `docs/releasing.md` | releases: a tag `v*` or a start by hand (`gh workflow run release.yml -f version=v1.2.3 -f commit=<sha>`) → GitHub builds all the files from that commit and tries them → **draft** → the owner publishes. Never publish, and never move or delete a tag or a release, unless the person asks for exactly that |
+| `image/tests/install-image.py`, `image/tests/boot-qemu.py`, `image/tests/qemu-kernel.sh` | the finished files of a release: `install.py` on a file that stands for the eMMC, and the image started in QEMU (kernel with virtio, no device drivers); how to run them is at their top. The start in QEMU stands still for two minutes 1 or 2 times in 100: known, not a failure |
 | `image/build-mesa.sh` | reduced Mesa (freedreno, Wayland platform, libglvnd vendor) as the package `mesa-freedreno_*_arm64.deb` |
+| `image/build-lk2nd.sh` | lk2nd 23.1 for msm8953, AVB1-signed (`lk2nd-23.1-quiet-cd-18781y.img`; `LK2ND_QUIET=0`: `lk2nd-23.1-cd-18781y.img`); booted on one device, upgrade and way back in `docs/flashing.md` |
 | `image/build-wpe.sh` | WPE WebKit 2.54 backport for the optional web layer (`WEB=1`; Docker on a fast arm64 machine) |
 | `AIRPLAY=1` in `config.env` | optional GStreamer runtime for an AirPlay receiver built on UxPlay (Debian packages only) |
 | `image/config.env.example` | every setting, with comments; copy to `image/config.env` |
 | `image/rootfs/` | files copied into the image |
 | `docs/desktop.md`, `desktop/`, `image/desktop-rootfs/` | optional `DESKTOP=1` touch desktop, C daemons and GTK settings |
-| `driver/tas5782m/` | speaker driver (GPL-2.0-only), its build recipe and `install-module.sh` |
+| `docs/wifi-setup.md` | Wi-Fi setup, a web page in steps (v0.6; done from an iPhone on one device): `thinksmart-setup` (Python, `image/rootfs/usr/local/sbin/`), its page, units and state file; `thinksmart-setup render --state NAME` prints its screens; unit tests in `image/tests/` (`python3 -m unittest discover -s image/tests`) |
+| `image/rootfs/usr/local/sbin/thinksmart-app-install` | installs the applications ticked in the Wi-Fi setup: latest stable GitHub release (a newer pre-release only if asked for: "advanced" on the page, `--prerelease` by hand) of what `/etc/thinksmart-setup/apps.d/*.json` lists, SHA-256 checked, its installer run as root (`docs/wifi-setup.md`, Applications); one application installed with it on one device |
+| `image/tools/install.py`, `install.sh` | the install over EDL in one command (`curl … install.sh \| sh` fetches and starts `install.py`; backup, lk2nd, partition table, image, boot picture); without `--image` it downloads them from a release (`--release TAG`, default the latest) and checks them against its `SHA256SUMS`; `--app ID` ticks an application in the setup; tests with a stand-in for `edl` (`image/tests/test_install.py`); run on one device with v0.6-rc2 from Lenovo's Android (25 December 2026); over an earlier install and the way back only against the stand-in: every write over EDL still needs the person's yes |
+| `image/tools/setup-device-test.sh` | guarded test of the Wi-Fi setup on a device with a saved network (a watchdog cleans up and brings the network back): only with the person at the device |
+| `driver/tas5782m/` | speaker driver (GPL-2.0-only), its build recipe and `install-module.sh`; `image/tests/test_tas5782m.py` runs it without a device, on a made-up chip whose I2C bus fails |
 | `driver/vcnl4000/` | optional light sensor module: recipe for the upstream driver, built out of tree |
 | `driver/venus/` | optional video decoder core: kernel source + `hfi_parser.patch`, built out of tree |
 | `driver/q6asm/` | optional audio stream modules: `q6asm` + `q6asm-dai` with patches so playback/capture streams restart cleanly and dmix works, built out of tree; `install-module.sh`, `restart-test.py` |
@@ -85,14 +96,21 @@ nmcli -t -f GENERAL.STATE dev show wlan0  # 100 (connected)
   device: change `extlinux.conf` only by writing a new file and checking it first
   ([image/README.md](image/README.md#upgrading-without-reflashing)), and ask before rebooting.
 - `SYSTEM_SECTORS` must equal the `system` partition size after repartitioning, or the image does not fit / boot.
+  rickx's layout fixes it at 14280671 on every device.
+- `fetch-parts-mirror.sh` pins the kernel package by sha256: the mirror keeps only the current package, so when it
+  moves on the script stops (keep its cache). Never swap in another kernel build: our modules need this exact one.
+  Its initramfs (postmarketOS 3.12) has booted on one device only: tell the person, and keep the backup at hand.
+- A `GENERIC=1` image has no Wi-Fi profile, no ssh key and a locked root: the only way in is the account (user and
+  password, or SSH keys) made in the Wi-Fi setup (`docs/wifi-setup.md`). It has been booted and set up on one device only: say so before flashing one as
+  someone's only system. `build.sh` refuses it with Wi-Fi, key or password settings filled in.
 - The USB-C port has no CC resistors: if EDL does not see the device, suggest a USB-A to USB-C cable.
 - Mesa lives in `/usr` as the package `mesa-freedreno`, which provides `libgbm1`, `libegl-mesa0` and `libglx-mesa0`:
   never install Debian's Mesa (`libgl1-mesa-dri`, `mesa-libgallium`, `libgbm1`). apt cannot put it next to
   `mesa-freedreno`, so it offers to **remove** `mesa-freedreno` instead: read the list of removals before answering yes.
   `-dev` packages (`libgbm-dev`, pulled by GStreamer's or WebKit's `-dev`) do this: build elsewhere.
   Our Mesa fixes live in `image/mesa-patches/` (applied by `build-mesa.sh`, each with its reason in the header; bump
-  the package revision `MESA_DEBREV` with them). `FD_MESA_DEBUG=sysmem` is only for images before 26.3.0-2, and only
-  in the browser's environment, never system-wide.
+  the package revision `MESA_DEBREV` with them). `FD_MESA_DEBUG=sysmem` is only for packages before 26.3.3-2, and
+  only in the browser's environment, never system-wide.
 - The camera DTB ([driver/s5kc505a](driver/s5kc505a/README.md)) changes what lk2nd boots: keep the old DTB, keep a
   copy of `extlinux.conf`, and ask before rebooting into it (or flashing a `CAMERA=1` image). `kernel.panic` is 0 and
   there is no watchdog, so a hang needs someone at the device. Never put `fdt` next to `fdtdir` (fdtdir wins) and never
@@ -105,6 +123,16 @@ nmcli -t -f GENERAL.STATE dev show wlan0  # 100 (connected)
   groups `video` (with the `dma_heap` udev rule) and `render`.
 - q6asm ([driver/q6asm](driver/q6asm/README.md)): never ship 0001 without 0002; the two modules go together; a
   device needs a reboot to load them: ask first.
+- Writing lk2nd to `boot` (over EDL or with `dd` from Debian) is a bootloader change: if it does not boot, only EDL
+  brings the device back. Take the copy of `boot` first and ask before writing and before rebooting
+  ([docs/flashing.md](docs/flashing.md#upgrading-lk2nd)).
+- The Wi-Fi setup opens an **open** access point on its own interface, `ap0`, next to the Wi-Fi connection on `wlan0`,
+  which stays (measured on one device: an access point on channel 6 with the client on channel 44). Still do not start it
+  (`systemctl start thinksmart-setup`) on a device reached over Wi-Fi without the person's "yes": it takes the screen
+  if it is free, and joining another network from the page moves the device there. For tests use
+  `image/tools/setup-device-test.sh`, which schedules the way back first. `ap0` needs a MAC address other than
+  `wlan0`'s ("Name not unique on network" otherwise), and its clients must never be forwarded: keep the
+  `thinksmart_setup` table.
 - Do not offer Volume Up at power-on (the `recovery` partition) as a way back: tried once with a rescue image there,
   it did not boot. EDL is the tested way back; lk2nd's `fastboot boot` is not tried yet.
 - `verify.sh` needs `systemctl`, `udevadm`, `dmsetup` and `nft` on the build machine (`build.sh` installs them); run on
@@ -122,4 +150,9 @@ nmcli -t -f GENERAL.STATE dev show wlan0  # 100 (connected)
 - `.github/scripts/check-private.sh`: no private IP or MAC addresses, home host names, tokens or keys (CI runs it too;
   put your own host names, SSIDs and serial numbers in the git-ignored `.private-patterns`).
 - `shellcheck -S warning` on the scripts you touched (CI runs it on all of them).
+- `python3 -B -m unittest discover -s image/tests` (CI runs it; the QR code test needs `qrencode` and `zbarimg`, the
+  drivers' a C compiler).
+- A release is built from what is on GitHub, not from a working copy: push first, then `docs/releasing.md`.
 - Code, comments and docs in English; new files start with the SPDX header of their neighbours.
+- After a change to `thinksmart-setup` or the firewall, also `test_setup_system.py` for real: it makes users and loads
+  the firewall, so it runs in a container that is thrown away (the command is in `.github/workflows/ci.yml`).

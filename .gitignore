@@ -1,5 +1,9 @@
 # local configuration with secrets
 image/config.env
+# what the installer leaves in the folder where it is run: copies of devices, serial numbers
+thinksmart-backup*/
+edl-venv/
+edl_config.json
 # device files (kernel, firmware, modules): never in the repository
 image/parts/
 *.ko

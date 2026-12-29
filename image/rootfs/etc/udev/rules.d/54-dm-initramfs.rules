@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
-# /boot (p1) and the root file system (p2) are sub-partitions of the "system" partition, mapped with kpartx as
-# device-mapper devices (/dev/dm-0, /dev/dm-1) by the postmarketOS initramfs. That initramfs does not hand its udev
-# database over to Debian (/run/udev is not moved before switch_root), so at coldplug ("add" from
+# /boot (p1) and the root file system (p2) are sub-partitions of the "system" partition. The postmarketOS initramfs of a
+# device (3.7.2, image/fetch-parts.sh) maps them with kpartx as device-mapper devices (/dev/dm-0, /dev/dm-1); with 3.12
+# (image/fetch-parts-mirror.sh) they are partitions of a loop device and nothing here concerns them. 3.7.2 does not hand
+# its udev database over to Debian (/run/udev is not moved before switch_root), so at coldplug ("add" from
 # systemd-udev-trigger) 55-dm.rules (package dmsetup) rejects these devices as "not activated properly": no
 # /dev/mapper/*, no /dev/disk/by-uuid/* and SYSTEMD_READY=0, i.e. /boot from fstab is never found (emergency mode).
 # Here, only for device-mapper devices udev has never seen during this boot (empty database), with a name, active

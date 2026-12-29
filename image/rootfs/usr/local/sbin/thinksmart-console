@@ -1,0 +1,33 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# What thinksmart-console.service runs inside fbterm: the status (thinksmart-setup info --terminal), then the wait for a
+# user name, which is handed to login. The screen does not ask for it: the USB port of this device takes no keyboard,
+# only an application can bring one (uinput). SIGUSR1 draws the status again (NetworkManager's dispatcher when the
+# connection changes, the setup when it ends): it interrupts the wait for a name, and is put off while someone is
+# logged in. After a session the script ends and the service starts it again on a fresh terminal.
+PIDFILE=/run/thinksmart-console.pid
+echo $$ > "$PIDFILE"
+again=0
+trap 'again=1' USR1
+trap 'rm -f "$PIDFILE"' EXIT
+# At power on the status says "connecting" (STARTING_S in thinksmart-setup): when that time is over it is drawn again,
+# because without a network nobody else would say so
+up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+if [ "${up:-40}" -lt 40 ]; then
+    (sleep $((41 - up)); [ "$(cat "$PIDFILE" 2>/dev/null)" = $$ ] && kill -USR1 $$) &
+fi
+while :; do
+    again=0
+    /usr/local/sbin/thinksmart-setup info --terminal 2>/dev/null || printf '\n  %s\n' "$(uname -n)"
+    [ "$again" = 0 ] || continue    # the connection changed while the old status was being drawn
+    if read -r user; then
+        [ -n "$user" ] || continue
+        printf '\033[?25h'      # the cursor, hidden under the status
+        # login wants a session of its own with this terminal (as under getty), or it stops at the first read
+        setsid --ctty --wait /bin/login -- "$user"
+        exit 0      # login hangs the terminal up when the session ends: the service starts a new one
+    elif [ "$again" = 0 ]; then
+        exit 0      # not a signal: the terminal is gone
+    fi
+done

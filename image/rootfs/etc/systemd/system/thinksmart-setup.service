@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Setup of the device from a web page (docs/wifi-setup.md): an open access point thinksmart-setup-xxxxxx with a page on
+# http://10.42.0.1/, protected by a code shown on the screen (console, or /run/thinksmart-setup/state.json for an
+# application). Started at boot by thinksmart-setup-boot.service when no Wi-Fi network is saved, or on demand:
+#   systemctl start thinksmart-setup     (the access point has its own interface, ap0: the Wi-Fi connection stays)
+#   systemctl stop thinksmart-setup      (leave it)
+# It ends by itself a minute after the last step, or after FALLBACK_MINUTES without changes when a network is saved.
+# Settings: /etc/default/thinksmart-setup.
+[Unit]
+Description=Setup from a web page (access point ap0)
+Wants=NetworkManager.service
+After=NetworkManager.service nftables.service
+# a run that keeps failing must not open the access point again and again
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# the addresses given to phones, an hour each: whoever is near can take them all, and a restart must give them back
+ExecStartPre=-/bin/rm -f /var/lib/NetworkManager/dnsmasq-ap0.leases
+ExecStart=/usr/local/sbin/thinksmart-setup run
+# a killed run leaves no access point, no ap0 interface and no open port behind
+ExecStopPost=/usr/local/sbin/thinksmart-setup cleanup
+# then the status screen (network, address, the ssh line) instead of an empty console
+ExecStopPost=-/usr/bin/pkill -USR1 -F /run/thinksmart-console.pid
+ExecStopPost=-/bin/rm -f /var/lib/NetworkManager/dnsmasq-ap0.leases
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+RuntimeDirectory=thinksmart-setup
+RuntimeDirectoryMode=0755
+TasksMax=128
+# The page is open to whoever is near. It needs 50 to 70 MB, and must neither take the memory of the device nor fill the
+# journal.
+MemoryMax=160M
+MemorySwapMax=0
+LogRateLimitIntervalSec=1min
+LogRateLimitBurst=300
+# root for nmcli, iw, nft, the console and the login account (useradd, chpasswd, the user's authorized_keys); the web
+# server runs in a child process as nobody
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_SYS_TTY_CONFIG CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_FSETID CAP_AUDIT_WRITE
+NoNewPrivileges=yes
+ProtectSystem=true
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native

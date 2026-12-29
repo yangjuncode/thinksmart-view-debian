@@ -38,10 +38,11 @@
 set -euo pipefail
 umask 022
 
-VER=${MESA_VERSION:-26.3.2}
+VER=${MESA_VERSION:-26.3.3}
 case "$VER" in
     # signatures checked against the release managers' keys (docs/release-maintainers-keys.asc in the tarball;
     # archive.mesa3d.org has no .sha256sum)
+    26.3.3) SUM=36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025 ;;
     26.3.2) SUM=a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d ;;
     26.3.0) SUM=91d729aa68bb89e4ec857841300bbe922bcb3e52b1f97566ca83930d3b28343a ;;
     26.3.0-rc3) SUM=3600c01f11439628d0a85de5ed9cb76f297d13e9783cdeecb91aa685055c9942 ;;
@@ -49,8 +50,8 @@ case "$VER" in
 esac
 [ -n "$SUM" ] || { echo "no known sha256 for Mesa $VER: set MESA_SHA256 (after checking the .sig)" >&2; exit 1; }
 # The revision counts our own changes on one Mesa release (image/mesa-patches/ or build options): 26.3.0-2 was the
-# first with 0001 (GMEM sizing with MSAA); 26.3.2-1 carries it too; 26.3.2-2 enables ES1 so GTK 4.18's default
-# EGL config query can match; 26.3.2-3 falls back to sysmem when even the smallest bin cannot fit in GMEM.
+# first with 0001 (a page with 4x MSAA no longer hangs), 26.3.3-2 is the first with 0002 (nor does one with buffers
+# too big for GMEM), 26.3.2-2 enabled ES1 so GTK 4.18's default EGL config query can match (carried into 26.3.3-3).
 DEBVER=${VER/-rc/\~rc}-${MESA_DEBREV:-3}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${PARTS_DIR:-$REPO/image/parts}
@@ -61,7 +62,17 @@ MA=aarch64-linux-gnu
 mkdir -p "$W" "$OUT"
 OUT=$(cd "$OUT" && pwd); DEB=$OUT/mesa-freedreno_${DEBVER}_arm64.deb
 cd "$W"
-[ -s "mesa-$VER.tar.xz" ] || curl -fsSLO "https://archive.mesa3d.org/mesa-$VER.tar.xz"
+if [ ! -s "mesa-$VER.tar.xz" ]; then             # through .part: a download cut short is not taken for the whole one
+    # archive.mesa3d.org is out of reach now and then; Debian's source package carries the same file (the sum below)
+    for u in "https://archive.mesa3d.org/mesa-$VER.tar.xz" \
+             "https://deb.debian.org/debian/pool/main/m/mesa/mesa_$VER.orig.tar.xz" \
+             "https://snapshot.debian.org/archive/debian/20261226T000000Z/pool/main/m/mesa/mesa_$VER.orig.tar.xz"; do
+        if curl -fsSL --connect-timeout 20 --retry 2 -o "mesa-$VER.tar.xz.part" "$u"; then
+            mv "mesa-$VER.tar.xz.part" "mesa-$VER.tar.xz"; break
+        fi
+        echo "not from there: $u" >&2
+    done
+fi
 echo "$SUM  mesa-$VER.tar.xz" | sha256sum -c -
 rm -rf "mesa-$VER"
 tar xf "mesa-$VER.tar.xz"

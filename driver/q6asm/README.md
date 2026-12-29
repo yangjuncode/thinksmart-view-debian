@@ -44,6 +44,24 @@ other changes to these two files are a comment typo and `devm_kzalloc_obj` conve
 ## What it does not fix
 
 - **24-bit silence**: nothing here touches formats. Expected unchanged; not retested.
+- **The end of a sound that does not fill a whole period is never played.** The driver hands only whole periods to the
+  DSP, and the rest stays in the ring: a sound shorter than a period is not heard at all, `snd_pcm_drain()` waits for
+  its timeout and returns `-EIO`, and an underrun is not noticed. **A program that plays has to complete its last period
+  with silence.** `aplay`, SoX, GStreamer and SDL do it by themselves. `ffmpeg -f alsa`, `mpg123` and `mpv` do not: with
+  the periods that they choose on this card they lose up to 0.34 s, 0.1 s and 0.02 s. From a shell, `aplay` can do the
+  playing: `ffmpeg -i FILE -f wav - | aplay`.
+- **Drain returns about 20 ms before the end**: the position counts the periods that the DSP has taken, not those that
+  it has played. A program that closes the pcm right after the drain adds at least 30 ms of silence to the sound.
+- **Small rings play worse than on the stock modules.** The DSP takes 20 to 30 ms ahead. If that is the whole ring,
+  every round is an underrun and almost nothing is heard; the stock modules do not notice underruns, and there such a
+  ring plays. **Ask for at least 40 ms (4 periods of 480 frames) and fill the ring before the start.** 30 ms may be too
+  little, and so may a longer ring if the sound starts after the first period. SDL 2 always starts that way, with a ring
+  of two blocks: blocks of 2048 frames play, 512 or fewer do not, 1024 is not certain. The driver still accepts small
+  rings: a higher minimum would not help a program that starts too early, and would lengthen or refuse rings of two long
+  periods, which play well.
+
+What each program asks for was measured with those of Debian 13 on a made-up card with the limits of this driver, and
+the small rings with this driver on a made-up DSP: not on a device.
 
 ## Building
 
@@ -95,16 +113,20 @@ library, `ctypes` on `libasound.so.2`) plays short tones at −20 dBFS (`--quiet
 | 1 | write 1 s, drop, prepare, write 1 s at another pitch, drain | the second second is accepted in ~1 s; two beeps heard | 0002 |
 | 2 | write 0.3 s, sleep 1 s, check the state, recover with prepare, write 0.5 s | `XRUN` after the sleep; playback continues after recovery | 0001 + 0002 |
 | 3 | write 0.5 s, drain | drain returns in under ~1.5 s | 0001 |
-| 4 | `--cycles` times: write 1…7 periods (the stop falls mid-lap), drop, prepare, write one full buffer, wait one period | avail the same wherever the previous run stopped and below the whole ring, no immediate xrun | 0003 |
+| 4 | `--cycles` times: write 1…7 periods (the stop falls mid-lap), drop, prepare, write one full buffer, wait one period | avail the same wherever the previous run stopped and below the whole ring, no immediate xrun | 0002 |
 | 5 | only with `--capture-device`: read 0.5 s, drop, prepare, read 0.5 s | both reads complete in time | 0001 + 0002 on capture |
+| 6 | start without data and with no underrun limit, as dmix does; nobody writes (it plays silence) | the position moves on by 1 s in 1 s | 0003 |
+| 7 | write 0.5 s and 100 frames more, drain | nothing to pass, it prints a `note`: the 100 frames are never played and drain does not end ([why](#what-it-does-not-fix)) | none |
 
-Run step 6 alone with `python3 restart-test.py --duplex --device hw:cd18781y,0 --capture-device hw:cd18781y,1 --cycles 20`.
+Run the duplex cycles alone with `python3 restart-test.py --duplex --device hw:cd18781y,0 --capture-device hw:cd18781y,1 --cycles 20`.
 It plays digital silence and opens the microphone. Tell people nearby and release both PCMs from PipeWire and
 other clients first. Each cycle alternates which side starts first. Mid-cycle, one side restarts or closes and
 reopens while the other stays open. Use `--device null --capture-device null` for a dry run without hardware.
 
-On the stock modules step 2 never reaches `XRUN`: that is the expected "before" result. Step 4 sounds like a burst of
-clicks by design (fragments of 10-70 ms cut without a fade): judge it by the numbers, not by ear. `--device null` runs the script without a sound card, as a dry run that says nothing about the driver.
+On the stock modules step 2 never reaches `XRUN` and in step 6 the position stays at 0: those are the expected "before"
+results. Step 4 sounds like a burst of clicks by design (fragments of 10-70 ms cut without a fade): judge it by the
+numbers, not by ear. `--device null` runs the script without a sound card, as a dry run that says nothing about the
+driver.
 
 In this order:
 
@@ -112,7 +134,7 @@ In this order:
 2. `./install-module.sh`, reboot (the person agrees), then `aplay -l`, `journalctl -u thinksmart-audio -b`
    ("audio ready"), `dmesg | grep -i q6asm` (no new errors), `cat /sys/module/q6asm/taint` (the rebuilt modules are
    out of tree: `O`).
-3. `./restart-test.py` again: every step `ok`.
+3. `./restart-test.py` again: every step `ok` (7 is only a note).
 4. Normal use: `aplay` of a file, `arecord` as in [docs/install.md](../../docs/install.md), one suspend and resume with a
    stream open.
 5. **AirPlay pause latency**, a measurement and not a pass criterion: with an AirPlay receiver playing straight to
@@ -124,7 +146,9 @@ In this order:
    setting and note what comes out.
 7. dmix: `aplay` of 1 s through a `dmix` pcm on `hw:0,0` ends in about 1 s; two at once both end in time and are
    heard mixed. `/etc/asound.conf` does not use dmix (yet): define a `dmix` pcm to try it.
-8. To roll back: `./install-module.sh restore` and a reboot.
+8. Small rings: `aplay -D hw:0,0 --period-size=480 --buffer-size=1440 FILE` (30 ms). Does it play whole, or in fragments
+   with `underrun!!!` at each round? With 960 (20 ms) fragments are expected.
+9. To roll back: `./install-module.sh restore` and a reboot.
 
 ### Pending device checks for 0004-0006
 
@@ -134,7 +158,8 @@ The historical tests below predate these patches. They do not exercise partial s
 
 ## Results on the device (2026-11-13)
 
-`restart-test.py --capture-device plughw:0,1`, with `home-companion` stopped:
+`restart-test.py --capture-device plughw:0,1`, with `home-companion` stopped (steps 6 and 7 are newer and have not run
+on a device yet):
 
 | Step | Stock modules (v0.4) | Rebuilt modules |
 |---|---|---|

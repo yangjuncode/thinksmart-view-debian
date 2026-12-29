@@ -29,5 +29,7 @@ for p in "${PARTS[@]}"; do
     tar -tf "$OUT/$name.tmp" >/dev/null
     mv "$OUT/$name.tmp" "$OUT/$name"
 done
+# these parts are the device's, whatever fetch-parts-mirror.sh left here before
+rm -f "$OUT/parts-mirror.txt" "$OUT/parts-mirror-packages.txt"
 (cd "$OUT" && sha256sum ./*.tar > parts.sha256 2>/dev/null || shasum -a 256 ./*.tar > parts.sha256)
 echo "done: $OUT (add snd-soc-tas5782m.ko, see driver/tas5782m/README.md)"

@@ -5,7 +5,8 @@
 # Run on the device, as root:
 #   ./install-module.sh /path/to/snd-soc-tas5782m.ko   # install this module
 #   ./install-module.sh restore                        # put back the module that was there before
-# Stop every program that plays or records first: the script refuses to go on while /dev/snd is open.
+# Stop every program that plays or records first: the script refuses to go on while /dev/snd is open, and looks again
+# just before it takes the old module away.
 # The current module is backed up once (the backup always stays the original one). After installing, the codec is
 # unbound and the module reloaded (the card comes back by itself), then thinksmart-audio sets the volume again.
 # If the old module cannot be unloaded, or the card does not come back within 30 s, the device reboots: the new module
@@ -45,15 +46,19 @@ esac
 modinfo -F parm "$tmp/snd-soc-tas5782m.ko" | grep -q '^volume_mode:' ||
     echo "note: this module has no hardware volume (old driver): use a software volume" >&2
 
-open=$(for f in /proc/[0-9]*/fd/*; do
-    l=$(readlink "$f" 2>/dev/null) || continue
-    case "$l" in (/dev/snd/*) p=${f#/proc/}; echo "${p%%/*}" ;; esac
-done | sort -u)
-if [ -n "$open" ]; then
+# Says who has the sound card open, if anybody.
+card_is_free() {
+    local open p
+    open=$(for f in /proc/[0-9]*/fd/*; do
+        l=$(readlink "$f" 2>/dev/null) || continue
+        case "$l" in (/dev/snd/*) p=${f#/proc/}; echo "${p%%/*}" ;; esac
+    done | sort -u)
+    [ -n "$open" ] || return 0
     echo "the sound card is still open by:" >&2
     for p in $open; do echo "  $p $(tr '\0' ' ' < "/proc/$p/cmdline")" >&2; done
-    exit 1
-fi
+    return 1
+}
+card_is_free || exit 1
 
 mkdir -p "$(dirname "$BACKUP")"
 if [ ! -f "$BACKUP" ] && [ -f "$CURRENT" ]; then
@@ -64,6 +69,11 @@ install -m 0644 "$tmp/snd-soc-tas5782m.ko" "$CURRENT"
 depmod -a "$KVER"
 echo "installed $CURRENT ($(sha256sum "$CURRENT" | cut -c1-16)…)"
 
+# A program may have opened the card in the meantime: taking the old driver away while it plays can hang the device.
+if ! card_is_free; then
+    echo "installed but not loaded: it loads at the next boot, or stop these programs and run this again" >&2
+    exit 1
+fi
 if [ -e "/sys/bus/i2c/drivers/tas5782m/$CODEC" ]; then
     echo "$CODEC" > /sys/bus/i2c/drivers/tas5782m/unbind
 fi
@@ -83,7 +93,7 @@ until grep -q cd18781y /proc/asound/cards 2>/dev/null; do
     fi
     sleep 0.5
 done
-systemctl restart thinksmart-audio
+systemctl restart thinksmart-audio || echo "the audio is not ready: journalctl -u thinksmart-audio" >&2
 dmesg | grep -E "tas5782m|$CODEC" | tail -5
 for p in /sys/module/snd_soc_tas5782m/parameters/*; do
     [ -e "$p" ] && echo "$(basename "$p") = $(cat "$p")"

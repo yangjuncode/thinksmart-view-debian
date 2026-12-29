@@ -2,15 +2,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
 # Inbound: only the TCP ports LAN_TCP_PORTS (default ssh) and mDNS (avahi) from the local network (LAN_V4 and LAN_V6
-# of config.env), plus loopback, replies and ICMP; everything else is dropped. Outbound: open.
+# of config.env), plus loopback, replies and ICMP; from elsewhere those ports are refused, and everything else is
+# dropped. Outbound: open.
 # Applications add their own inbound rules as /etc/nftables.d/*.nft: plain rule lines of this input chain, which can
-# use $LAN_V4 and $LAN_V6 (see /etc/nftables.d/README). No file there: nothing more is open.
+# use $LAN_V4 and $LAN_V6 (see /etc/nftables.d/README). No file there: nothing more is open. The chain "setup" is
+# empty except while the Wi-Fi setup access point is up (thinksmart-setup.service).
 flush ruleset
 
 define LAN_V4 = @LAN_V4@
 define LAN_V6 = @LAN_V6@
 
 table inet filter {
+	# Wi-Fi setup (thinksmart-setup.service): empty, except while its access point is up; then DHCP, DNS and the
+	# setup page for the clients of its interface ap0, and nothing else from them. The service also adds a table of
+	# its own, thinksmart_setup, that drops whatever would be forwarded from or to them (docs/wifi-setup.md#firewall)
+	chain setup {
+	}
+
 	chain input {
 		type filter hook input priority filter; policy drop;
 
@@ -22,12 +30,20 @@ table inet filter {
 		meta l4proto ipv6-icmp accept comment "ICMPv6 (neighbor discovery, router advertisements)"
 		ip6 saddr fe80::/10 udp dport 546 accept comment "DHCPv6 replies"
 
+		# before the rules for the LAN: its ranges may contain the access point's, whose clients get the page only
+		jump setup comment "Wi-Fi setup access point (empty chain when it is down)"
+		iifname "ap0" drop comment "nothing else from its clients, also while that chain is empty"
+
 		ip saddr $LAN_V4 tcp dport @LAN_TCP_PORTS@ accept comment "LAN_TCP_PORTS from the LAN"
 		ip6 saddr $LAN_V6 tcp dport @LAN_TCP_PORTS@ accept comment "LAN_TCP_PORTS from the LAN (IPv6)"
 		ip saddr $LAN_V4 udp dport 5353 accept comment "mDNS from the LAN (avahi: <hostname>.local, service discovery)"
 		ip6 saddr $LAN_V6 udp dport 5353 accept comment "mDNS from the LAN (IPv6)"
 
 		include "/etc/nftables.d/*.nft"
+
+		# A computer on the LAN tries <hostname>.local on our public IPv6 address first, and comes from its own, which
+		# is not in LAN_V6: an ssh without an answer waits there for a minute or two before it goes on to the next one
+		tcp dport @LAN_TCP_PORTS@ reject with tcp reset comment "LAN_TCP_PORTS from elsewhere"
 	}
 
 	chain forward {

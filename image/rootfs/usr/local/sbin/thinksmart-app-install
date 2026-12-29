@@ -1,0 +1,509 @@
+#!/usr/bin/python3 -B
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+"""Installs the applications chosen in the Wi-Fi setup (docs/wifi-setup.md, "Applications").
+
+    thinksmart-app-install run            # those of /var/lib/thinksmart-setup/apps.request (thinksmart-app-install.service)
+    thinksmart-app-install install ID     # one, by hand; with --prerelease: the pre-release, if there is a newer one
+    thinksmart-app-install list           # the applications this image knows
+    thinksmart-app-install info           # JSON {id: {"version", "size", "prerelease"}} of each (bytes; kept 1 h)
+
+What is installed is the latest stable release. Asked for pre-releases (release candidates), it is the newest of those
+that can be installed, if it is newer than the latest stable release, and that one otherwise; drafts never. The request
+has one application in each line: its id, then " prerelease" if those are wanted. In `info`, "version" and "size" are of
+the stable release ("" and 0 when there is none); "prerelease" is {"version", "size"} of what that wish would install
+instead, null when there is nothing newer, and not there at all when GitHub did not say.
+
+An application is a file /etc/thinksmart-setup/apps.d/<id>.json:
+
+    {"name": "...", "description": "...", "url": "https://...",
+     "repo": "owner/name",                 the GitHub repository whose release is installed
+     "asset": "name-*-arm64.tar.gz",       the release's bundle (a tar archive, one directory inside)
+     "sums": "SHA256SUMS",                 the release's file with the bundle's SHA-256
+     "run": ["./install.sh", "--yes"],     run as root inside the unpacked directory
+     "icon": "name.jpg",                   optional, a PNG or JPEG next to this file (64 KB at most), for the setup page
+     "installed": "/opt/name/VERSION"}     a file that is there, and not empty, once the application is
+
+The bundle is taken over HTTPS, checked against the SHA-256 of the same release, unpacked where only root writes and its
+installer run as root: an application listed here is trusted like the image itself. Only root writes apps.d; the setup
+page chooses among the ids, and whether pre-releases are wanted, nothing else. Progress: /run/thinksmart-app-install/status (JSON), the journal, and
+/var/log/thinksmart-app-install-<id>.log for the installer's own output.
+"""
+
+import errno
+import fcntl
+import fnmatch
+import glob
+import hashlib
+import http.client
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+APPS_DIR = os.environ.get("THINKSMART_APPS_DIR", "/etc/thinksmart-setup/apps.d")
+REQUEST = os.environ.get("THINKSMART_APPS_REQUEST", "/var/lib/thinksmart-setup/apps.request")
+INFO = os.environ.get("THINKSMART_APPS_INFO", "/run/thinksmart-app-install/info.json")
+STATUS = os.environ.get("THINKSMART_APPS_STATUS", "/run/thinksmart-app-install/status")
+WORK = os.environ.get("THINKSMART_APPS_WORK", "/var/lib/thinksmart-setup/install")
+LOCK = os.environ.get("THINKSMART_APPS_LOCK", "/run/thinksmart-app-install.lock")
+LOG_DIR = os.environ.get("THINKSMART_APPS_LOG", "/var/log")
+API = "https://api.github.com/repos/{repo}/releases/latest"           # never a pre-release, never a draft
+API_LIST = "https://api.github.com/repos/{repo}/releases?per_page=30"
+ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~-]{0,199}")
+MAX_BUNDLE = 1 << 30
+MAX_SUMS = 1 << 20
+MAX_LIST = 8 << 20
+RUN_TIMEOUT_S = 3600
+TRIES = 6
+INFO_KEEP_S = 3600
+FOLLOW_S = 2                        # an installer that runs is looked at this often
+
+
+class Failed(Exception):
+    pass
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def load_app(path):
+    """One apps.d file -> the application, or Failed with what is wrong in it."""
+    app_id = os.path.basename(path)[:-len(".json")]
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError) as e:
+        raise Failed(f"{path}: {e}") from e
+
+    def text(k, limit, required=True):
+        v = d.get(k, "") if isinstance(d, dict) else ""
+        if not isinstance(v, str) or len(v) > limit or (required and not v.strip()) or re.search(r"[\x00-\x1f]", v):
+            raise Failed(f"{path}: bad \"{k}\"")
+        return v.strip()
+
+    if not ID_RE.fullmatch(app_id):
+        raise Failed(f"{path}: the file name is the id: lower-case letters, digits and -")
+    app = {"id": app_id, "name": text("name", 60), "description": text("description", 200, False),
+           "url": text("url", 200, False), "repo": text("repo", 140), "asset": text("asset", 200),
+           "sums": text("sums", 200), "installed": text("installed", 200, False), "icon": text("icon", 100, False)}
+    if not REPO_RE.fullmatch(app["repo"]):
+        raise Failed(f"{path}: \"repo\" is owner/name")
+    if "/" in app["asset"] or "/" in app["sums"] or "/" in app["icon"]:
+        raise Failed(f"{path}: \"asset\", \"sums\" and \"icon\" are file names")
+    if app["url"] and not app["url"].startswith("https://"):
+        raise Failed(f"{path}: \"url\" is an https address")
+    run = d.get("run")
+    if not (isinstance(run, list) and run and all(isinstance(a, str) and a and "\x00" not in a for a in run)
+            and re.fullmatch(r"\./[A-Za-z0-9._-]+", run[0])):
+        raise Failed(f"{path}: \"run\" is a list that starts with ./<file of the bundle>")
+    app["run"] = run
+    return app
+
+
+def load_apps(directory=None):
+    """The applications of apps.d, by id; a broken file is logged and left out."""
+    apps = []
+    for path in sorted(glob.glob(os.path.join(directory or APPS_DIR, "*.json"))):
+        try:
+            apps.append(load_app(path))
+        except Failed as e:
+            log(f"thinksmart-app-install: {e}")
+    return apps
+
+
+def is_installed(app):
+    """A power cut in the middle of an installation can leave its files there, but empty."""
+    try:
+        return os.path.getsize(app["installed"]) > 0
+    except OSError:
+        return False
+
+
+def fetch(url, dest=None, limit=MAX_SUMS, timeout=60, progress=None):
+    """The body of url (bytes), or written to dest; Failed when it is larger than limit or does not come.
+    progress(bytes so far) is called while writing to dest."""
+    req = urllib.request.Request(url, headers={"User-Agent": "thinksmart-app-install",
+                                               "Accept": "application/vnd.github+json, */*"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            if dest is None:
+                data = r.read(limit + 1)
+                if len(data) > limit:
+                    raise Failed(f"{url}: larger than expected")
+                if r.length:                    # the connection was closed early: read() does not say so
+                    raise Failed(f"{url}: cut short, {r.length} bytes missing")
+                return data
+            size = 0
+            with open(dest, "wb") as out:
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > limit:
+                        raise Failed(f"{url}: larger than expected")
+                    out.write(chunk)
+                    if progress:
+                        progress(size)
+            if r.length:
+                raise Failed(f"{url}: cut short, {r.length} bytes missing")
+            return size
+    except urllib.error.HTTPError as e:
+        raise Failed(f"{url}: HTTP {e.code}") from e
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        raise Failed(f"{url}: {getattr(e, 'reason', e)}") from e
+
+
+def retrying(what, *args, tries=TRIES, sleep=time.sleep, **kw):
+    """The network may need a moment after the Wi-Fi came up; a full disk does not get better by waiting."""
+    for n in range(tries):
+        try:
+            return what(*args, **kw)
+        except Failed as e:
+            if n == tries - 1 or "HTTP 404" in str(e) or getattr(e.__cause__, "errno", None) == errno.ENOSPC:
+                raise
+            log(f"thinksmart-app-install: {e}; trying again")
+            sleep(5 * (n + 1))
+
+
+def pick_release(app, release):
+    """(version, bundle name, bundle url, sums url) of a GitHub release (the API's JSON, parsed)."""
+    assets = release.get("assets") if isinstance(release, dict) else None
+    if not isinstance(assets, list):
+        raise Failed(f"{app['repo']}: no release")
+    found = {}
+    for a in assets:
+        name, url = a.get("name"), a.get("browser_download_url")
+        if isinstance(name, str) and isinstance(url, str) and url.startswith("https://") and NAME_RE.fullmatch(name):
+            found[name] = url
+    bundles = sorted(n for n in found if fnmatch.fnmatchcase(n, app["asset"]))
+    if len(bundles) != 1:
+        raise Failed(f"{app['repo']}: the release has {len(bundles)} files named {app['asset']}")
+    if app["sums"] not in found:
+        raise Failed(f"{app['repo']}: the release has no {app['sums']}")
+    return str(release.get("tag_name", "")), bundles[0], found[bundles[0]], found[app["sums"]]
+
+
+def bundle_size(release, name):
+    """The size in bytes of a release's file, 0 when GitHub does not say."""
+    for a in release["assets"]:
+        if a.get("name") == name and isinstance(a.get("size"), int) and a["size"] > 0:
+            return a["size"]
+    return 0
+
+
+def latest_stable(app, ask):
+    """The latest stable release (the API's JSON, parsed), None when the repository has none. ask(url) -> bytes."""
+    try:
+        return json.loads(ask(API.format(repo=app["repo"])))
+    except Failed as e:
+        if "HTTP 404" in str(e):
+            return None
+        raise
+
+
+def version_of(release):
+    """The version in a release's tag, to compare: v1.10.0 > v1.10.0-rc10 > v1.10.0-rc9 > v1.9.1. None: not a version."""
+    m = re.fullmatch(r"v?(\d{1,9}(?:\.\d{1,9})*)(-([A-Za-z]*)[.-]?(\d{0,9})[0-9A-Za-z.+-]*)?", str(release.get("tag_name")))
+    if not m:
+        return None
+    numbers = [int(n) for n in m.group(1).split(".")]
+    while numbers and numbers[-1] == 0:               # 1.0 is 1.0.0
+        numbers.pop()
+    return numbers, (0, m.group(3), int(m.group(4) or 0)) if m.group(2) else (1, "", 0)
+
+
+def newer_prerelease(app, stable, ask):
+    """The newest pre-release that can be installed (it has its bundle and checksums), if it is newer than `stable` or
+    there is no stable one. None otherwise. By version, as home-companion's own updates: a fix of the stable release can
+    come out after the candidate of the next. By the date of publication where the tags are not versions."""
+    releases = json.loads(ask(API_LIST.format(repo=app["repo"]), limit=MAX_LIST))
+    if not isinstance(releases, list):
+        raise Failed(f"{app['repo']}: no list of releases")
+
+    def published(release):
+        at = release.get("published_at")
+        return at if isinstance(at, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", at) else ""
+    found = [r for r in releases if isinstance(r, dict) and r.get("prerelease") is True and r.get("draft") is False
+             and published(r)]
+    order, versions = published, [r for r in found if version_of(r)]
+    if versions and (stable is None or version_of(stable)):
+        order, found = version_of, versions
+    for release in sorted(found, key=order, reverse=True):
+        if stable is not None and not (order(stable) and order(stable) < order(release)):
+            break
+        try:
+            pick_release(app, release)
+            return release
+        except Failed as e:
+            log(f"thinksmart-app-install: pre-release {release.get('tag_name')} left out: {e}")
+    return None
+
+
+def release_info(apps, get=fetch, now=time.time):
+    """{id: {"version", "size", "prerelease"}} for the setup page (see the top); one whose stable release cannot be read
+    is left out. Kept in INFO for an hour: GitHub answers a limited number of questions per address."""
+    def ask(url, **kw):
+        return get(url, timeout=15, **kw)
+
+    def described(app, release):
+        version, name, _, _ = pick_release(app, release)
+        return {"version": version, "size": bundle_size(release, name)}
+    try:
+        with open(INFO, encoding="utf-8") as f:
+            kept = json.load(f)
+        if not (isinstance(kept, dict) and 0 <= now() - kept["at"] < INFO_KEEP_S and isinstance(kept["apps"], dict)):
+            kept = {}
+    except (OSError, ValueError, KeyError, TypeError):
+        kept = {}
+    info = {k: v for k, v in kept.get("apps", {}).items() if k in {a["id"] for a in apps}}
+    missing = [a for a in apps if a["id"] not in info]
+    for app in missing:
+        try:
+            stable = latest_stable(app, ask)
+            if stable is not None:
+                info[app["id"]] = described(app, stable)
+            newer = newer_prerelease(app, stable, ask)
+            if stable is not None or newer:
+                info.setdefault(app["id"], {"version": "", "size": 0})["prerelease"] = \
+                    described(app, newer) if newer else None
+        except (Failed, ValueError) as e:
+            log(f"thinksmart-app-install: {e}")
+    keep = {k: v for k, v in info.items() if "prerelease" in v}       # half an answer is asked for again
+    if missing and keep:
+        try:
+            write_json(INFO, {"at": now() if not kept else kept["at"], "apps": keep})
+        except OSError as e:
+            log(f"thinksmart-app-install: {INFO}: {e}")
+    return info
+
+
+def expected_sha256(sums, name):
+    """The SHA-256 of `name` in a sha256sum file (bytes), or Failed."""
+    for line in sums.decode("utf-8", "replace").splitlines():
+        m = re.fullmatch(r"([0-9a-fA-F]{64})[ \t]+\*?(.+)", line.strip())
+        if m and m.group(2) == name:
+            return m.group(1).lower()
+    raise Failed(f"{name} is not in the release's checksum file")
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def unpack(bundle, into):
+    """Unpacks the tar archive; returns its one top directory."""
+    try:
+        with tarfile.open(bundle) as t:
+            t.extractall(into, filter="data")
+    except (tarfile.TarError, OSError) as e:
+        raise Failed(f"the bundle does not unpack: {e}") from e
+    tops = [e for e in os.scandir(into) if e.is_dir(follow_symlinks=False)]
+    if len(tops) != 1:
+        raise Failed("the bundle does not hold one directory")
+    return tops[0].path
+
+
+def saying(logfile, begin=rb"==> *", limit=48):
+    """What an installer is doing: the last line of its output that begins with "==> ", as many of them print. Or with
+    something else (a regular expression)."""
+    try:
+        with open(logfile, "rb") as f:
+            f.seek(max(0, os.path.getsize(logfile) - 65536))
+            lines = re.findall(rb"^" + begin + rb"([^\r\n]+)", f.read(), re.M)
+    except OSError:
+        return ""
+    return re.sub(r"[^ -~]", "", lines[-1].decode("ascii", "replace")).strip()[:limit] if lines else ""
+
+
+class Follow:
+    """While an installer runs, its status says what it is doing and for how long it has been running. No percentage:
+    nobody knows it, and a bar that is filled by the time alone comes to a stop near its end, and looks stuck."""
+
+    def __init__(self, what, logfile, status, every=FOLLOW_S):
+        self.what, self.logfile, self.status, self.every = what, logfile, status, every
+        self.end = threading.Event()
+        self.thread = threading.Thread(target=self.go, daemon=True)
+
+    def go(self):
+        start = time.monotonic()
+        while not self.end.wait(self.every):
+            doing = saying(self.logfile)
+            try:
+                self.status(f"{self.what}: {doing}" if doing else self.what, None, int(time.monotonic() - start))
+            except OSError:                           # a full disk, for instance: the installer will say it
+                pass
+
+    def __enter__(self):
+        self.thread.start()
+
+    def __exit__(self, *exc):
+        self.end.set()
+        self.thread.join()
+
+
+def install(app, status=lambda step, percent=None, seconds=None: None, get=fetch, sleep=time.sleep, run=subprocess.run):
+    """Downloads, checks and installs one application (app["prerelease"]: a newer pre-release too). Failed with the
+    reason. status(step, percent, seconds): what is being done; how much of the download is there, and only of that; for
+    how long the installer has been running."""
+    def ask(url, **kw):
+        return retrying(get, url, sleep=sleep, **kw)
+    work = os.path.join(WORK, app["id"])
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work, mode=0o700)
+    try:
+        status("looking for the latest release")
+        if app.get("prerelease"):
+            stable = latest_stable(app, ask)
+            release = newer_prerelease(app, stable, ask) or stable
+            if release is stable:
+                log(f"thinksmart-app-install: {app['repo']}: no pre-release newer than the stable release")
+        else:
+            release = json.loads(ask(API.format(repo=app["repo"])))
+        version, name, url, sums_url = pick_release(app, release)
+        what = f"downloading {version or name}"
+        size = bundle_size(release, name)
+        shown = [0 if size else None]
+        status(what, shown[0])
+
+        def progress(done):
+            percent = min(done, size) * 100 // size if size else None
+            if percent != shown[0]:                   # less than before, when it begins again after an error
+                shown[0] = percent
+                status(what, percent)
+        bundle = os.path.join(work, name)
+        retrying(get, url, bundle, sleep=sleep, limit=MAX_BUNDLE, timeout=120, progress=progress)
+        status("checking sha256")
+        want = expected_sha256(retrying(get, sums_url, sleep=sleep), name)
+        have = sha256_of(bundle)
+        if have != want:
+            raise Failed(f"{name}: SHA-256 {have}, the release says {want}")
+        log(f"thinksmart-app-install: {name} sha256 {have}: as in {app['sums']}")
+        status(f"unpacking {version or name}")
+        top = unpack(bundle, os.path.join(work, "tree"))
+        os.unlink(bundle)
+        if not os.path.isfile(os.path.join(top, app["run"][0])):
+            raise Failed(f"the bundle has no {app['run'][0]}")
+        doing = f"installing {version or name}, a few minutes"
+        status(doing)
+        logfile = os.path.join(LOG_DIR, f"thinksmart-app-install-{app['id']}.log")
+        with open(logfile, "wb") as out, Follow(doing, logfile, status):
+            try:
+                r = run(app["run"], cwd=top, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                        timeout=RUN_TIMEOUT_S)
+            except subprocess.TimeoutExpired as e:
+                raise Failed(f"its installer did not end in {RUN_TIMEOUT_S // 60} minutes ({logfile})") from e
+            except OSError as e:
+                raise Failed(f"its installer does not start: {e}") from e
+        if r.returncode != 0:
+            why = saying(logfile, rb"(?:ERROR|Error|error): *", 160)          # its own words, if it has any
+            raise Failed(f"its installer ended with {r.returncode}: {why + ' - see' if why else 'see'} {logfile}")
+        os.sync()              # new files stay in memory for half a minute, and "installed" is when somebody unplugs it
+        log(f"thinksmart-app-install: {app['name']} {version} installed")
+        return version
+    except ValueError as e:
+        raise Failed(f"{app['repo']}: unreadable answer from GitHub") from e
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def write_json(path, value):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(value, f)
+    os.replace(tmp, path)
+
+
+def write_status(**kw):
+    write_json(STATUS, kw)
+
+
+def install_all(wanted, apps=None, do=install):
+    """Each line of a request in turn ("ID" or "ID prerelease"); the status file follows (app, step, percent; at the end
+    failures and installed, as [name, reason] and [name, version]). Returns the failures as [(name, reason)]."""
+    known = {a["id"]: a for a in (load_apps() if apps is None else apps)}
+    failures, installed = [], []
+    for line in wanted:
+        app_id, *options = line.split()
+        app = known.get(app_id)
+        if app is None or options not in ([], ["prerelease"]):
+            failures.append((app_id, "not an application of this image" if app is None else
+                             f"unknown request: {' '.join(options)}"))
+            continue
+        if options:
+            app = dict(app, prerelease=True)
+        last = [""]
+
+        def status(step, percent=None, seconds=None, name=app["name"], last=last):
+            if step != last[0]:
+                last[0] = step
+                log(f"thinksmart-app-install: {name}: {step}")
+            if seconds is not None:                   # what moves while an installer is busy with one thing: before
+                what, colon, doing = step.partition(": ")               # that, which a small screen may cut
+                step = f"{what} ({seconds // 60}:{seconds % 60:02d}){colon}{doing}"
+            write_status(done=False, app=name, step=step, percent=percent, failures=failures, installed=installed)
+        try:
+            installed.append((app["name"], do(app, status) or ""))
+        except (Failed, OSError) as e:
+            log(f"thinksmart-app-install: {app['name']}: {e}")
+            failures.append((app["name"], str(e)))
+    write_status(done=True, app="", step="", percent=None, failures=failures, installed=installed)
+    return failures
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "list":
+        for a in load_apps():
+            print(f"{a['id']}\t{'installed' if is_installed(a) else 'not installed'}\t{a['name']}: {a['description']}")
+        return 0
+    if cmd == "info":
+        print(json.dumps(release_info(load_apps())))
+        return 0
+    args = argv[2:]
+    prerelease = cmd == "install" and "--prerelease" in args
+    if prerelease:
+        args.remove("--prerelease")
+    if cmd not in ("run", "install") or (cmd == "install" and (len(args) != 1 or not ID_RE.fullmatch(args[0]))):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    if os.geteuid() != 0:
+        print("must be run as root", file=sys.stderr)
+        return 1
+    # for root only: whoever can open the file can hold the lock, and nobody installs anything
+    with open(LOCK, "w", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("another installation is running", file=sys.stderr)
+            return 1
+        if cmd == "install":
+            wanted = [args[0] + (" prerelease" if prerelease else "")]
+        else:
+            try:
+                with open(REQUEST, encoding="utf-8") as f:
+                    wanted = [line.strip() for line in f if line.strip()]
+                os.unlink(REQUEST)              # asked once: a failure is not tried again at every boot
+            except OSError:
+                wanted = []
+        return 1 if install_all(wanted) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

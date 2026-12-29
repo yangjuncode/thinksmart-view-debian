@@ -3,8 +3,9 @@
 From a sealed ThinkSmart View to Debian with audio, Wi-Fi and ssh, step by step. Plan an afternoon: most of the time
 is waiting (backup ~10 min, image build ~10 min, flashing ~5 min).
 
-There is **no ready-made image to download**: the kernel, firmware and modules come from postmarketOS and from your
-own device. You build it yourself with one script.
+This guide builds **your own image**, with your Wi-Fi password and ssh keys in it, which is why nobody else can give it to
+you. **Most people do not need it**: from v0.6 there is a ready-made one without any of these, which gets them from a
+phone at its first start, and one command that downloads and installs it ([README](../README.md#installation)).
 
 > Everything below rewrites the eMMC of the device. Do the full backup in step 2 first: it is the only way back to
 > the original Lenovo firmware.
@@ -23,8 +24,12 @@ own device. You build it yourself with one script.
 ```bash
 git clone https://github.com/m0s4ik/thinksmart-view-debian.git
 cd thinksmart-view-debian
-python3 -m venv ~/edl-venv && ~/edl-venv/bin/pip install git+https://github.com/bkerler/edl
+python3 -m venv ~/edl-venv
+~/edl-venv/bin/pip install git+https://github.com/bkerler/edl@1cda1a616748d608667b2d13b73a28d3197ceb45
 ```
+
+This is the commit of `edl` that was used on a device: the newest one may not start. It needs Python 3.10 or newer and,
+before it, `sudo apt install git gcc python3-dev python3-venv libusb-1.0-0` (on macOS `brew install libusb`).
 
 On Linux, `edl` needs raw access to the USB device: install the udev rules shipped with
 [bkerler/edl](https://github.com/bkerler/edl) or run it with `sudo`, and stop ModemManager
@@ -112,6 +117,11 @@ machine:
 ./image/fetch-parts.sh pmos@<device-ip>
 ```
 
+Without the bootstrap, `sudo ./image/fetch-parts-mirror.sh` makes the same files from the postmarketOS package
+mirror; the kernel, modules, firmware and UCM are the same files byte for byte, but the initramfs is a newer
+postmarketOS version that has booted on one device, with one image ([kernel.md](kernel.md#without-a-device)). The way
+tested longer is the bootstrap.
+
 Build `snd-soc-tas5782m.ko` as described in [driver/tas5782m/README.md](../driver/tas5782m/README.md) and copy it to
 `image/parts/` (optional: `vcnl4000.ko` for the light sensor, [driver/vcnl4000/README.md](../driver/vcnl4000/README.md),
 `venus-core.ko` for the hardware video decoder, [driver/venus/README.md](../driver/venus/README.md), and, v0.5,
@@ -161,11 +171,13 @@ password are embedded. Set `WIFI_COUNTRY`, `TIMEZONE` and `LAN_V4` (your home ne
 optional preseeding for a private image: `WIFI_SSID` and `WIFI_PSK` must either both be empty or both be set, and
 `SSH_AUTHORIZED_KEYS_FILE` is an absolute path such as `/home/YOU/.ssh/id_ed25519.pub` when used (under `sudo`,
 `$HOME` is root's). Optional: `LAN_TCP_PORTS` (ports of your application; or let the application install its own
-rules in `/etc/nftables.d/`), `ROOT_PASSWORD` (login on the screen with a USB keyboard), `CUSTOMIZE` (a script that
-adds your application, see [image/README.md](../image/README.md#customization)). `DESKTOP=1` is already the default;
+rules in `/etc/nftables.d/`), `ROOT_PASSWORD` (for `su` or the console login; ssh never accepts it), `CUSTOMIZE`
+(a script that adds your application, see [image/README.md](../image/README.md#customization)),
+`APPS_TICKED` (applications pre-ticked in the Wi-Fi setup page). `DESKTOP=1` is already the default;
 set `DESKTOP=0` only for a headless image. Provide an SSH key, a local console password or a `CUSTOMIZE` script
 that handles initialization. Wi-Fi alone gives no login access. Set `ALLOW_UNMANAGED=1` only to accept a device
-without a management entry. This leaves SSH key-only and USB setup manual.
+without a management entry. This leaves SSH key-only, and setup through the Wi-Fi setup page or the USB setup
+server manual.
 
 ```bash
 sudo ./image/build.sh image/config.env
@@ -174,6 +186,9 @@ sudo ./image/build.sh image/config.env
 It ends with `VERIFY OK` and the image in `/var/tmp/thinksmart-build/out/thinksmart-debian-YYYYMMDD.img`.
 
 ## 7. Repartition and flash
+
+(The steps of this chapter and the backup of chapter 2 in one command:
+[flashing.md](flashing.md#in-one-command), tried on one device.)
 
 With the device in EDL mode, run rickx's `apply-ubuntu-gpt.sh` as documented in his repository: it enlarges
 `system` to the end of the eMMC. Check the new size (`edl printgpt`): it must equal `SYSTEM_SECTORS` of your
@@ -185,22 +200,23 @@ before flashing. Then:
 ~/edl-venv/bin/edl reset
 ```
 
-Within half a minute the touch desktop starts. If you preseeded Wi-Fi, the device joins it; find its address in
-your router (hostname from `DEVICE_HOSTNAME`) and log in with the preseeded key: `ssh root@<device-ip>`. Tip: give it
-a fixed address in the router (set `WIFI_MAC` in `config.env` if you want a stable MAC).
+Within half a minute the device is up. If you preseeded Wi-Fi, it joins your network, and its screen shows the
+status and the line to log in with (`thinksmart-console`, or the desktop): `ssh root@<device-ip>`. Tip: give it a
+fixed address in the router (set `WIFI_MAC` in `config.env` if you want a stable MAC).
 
-With the default clean image, use the direct USB setup instead:
+With the default clean image there is no network yet: the device opens its own setup network
+(`thinksmart-setup-…`, no password) with a page at `http://10.42.0.1/`; join it from a phone or a computer and
+follow the steps ([wifi-setup.md](wifi-setup.md)). On a `DESKTOP=1` image another way in is the USB setup server:
 
 1. connect the device to the computer with a **USB-A to USB-C** cable (C-to-C usually does not enumerate because the
    device has no CC resistors);
-2. on the device open **Settings → USB** and choose **Start USB setup server** (the control is greyed out until the
-   USB host is connected);
-3. the computer receives a point-to-point address automatically; open `http://172.16.42.1:8080`;
+2. on the device open **Settings → USB** and choose **Start USB setup server**;
+3. the server listens on every interface the device has and the settings app shows the addresses to open
+   (`172.16.42.1` on `usb0`, and the Wi-Fi address once there is one);
 4. scan/connect Wi-Fi, set the root password and install one or more ssh public keys. The server checks at startup whether
    setup is incomplete and no root password exists. In that case it stays open until completion or shutdown,
-   even after setting the required password. Keep the USB host trusted throughout setup.
-5. choose **Complete initial setup**. The setup server stops; later uses of the same USB page require the root password.
-   The server listens only on `172.16.42.1` while started from Settings and exits when USB is disconnected.
+   even after setting the required password. Keep the host you set it up from trusted throughout setup.
+5. choose **Complete initial setup**. The setup server stops; later uses of the same page require the root password.
 
 ssh always uses keys only; setting the root password does not enable ssh password login.
 
@@ -228,8 +244,13 @@ evtest                                  # touch and volume keys (apt install evt
 
 - **No sound, or no microphone**: `journalctl -u thinksmart-audio`; the card `cd-18781y` must be in `aplay -l`
   (needs `snd-soc-tas5782m`).
-- **No network**: check the Wi-Fi profile in `config.env`; with a USB keyboard and `ROOT_PASSWORD` you can log in on
+- **No network**: after ten minutes without it the Wi-Fi setup opens by itself, with what to do on the screen: a phone
+  gives the device the right network ([wifi-setup.md](wifi-setup.md)). Correct the profile in `config.env` too, for the
+  next image. With this kernel the USB port takes no keyboard: you cannot plug one in, log in on
   the screen and run `nmcli`.
+- **It worked, and now it stays black and off the network**: the disk may be damaged. An image made with
+  `fetch-parts-mirror.sh` repairs it by itself; one made with `fetch-parts.sh` stops there, and no key helps. Read
+  [known-issues.md](known-issues.md#boot) before you write an image again, which erases what is on the device.
 - **It does not boot**: see "Going back" in [flashing.md](flashing.md); the original firmware is always one
   `edl wf stock-full-emmc.bin` away.
 - More in [known-issues.md](known-issues.md).

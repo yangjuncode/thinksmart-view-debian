@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# At boot: starts thinksmart-setup.service when no Wi-Fi network is saved (an image built without WIFI_SSID). The
+# check is a few lines of sh over NetworkManager's keyfiles; with a saved network it does nothing more, and
+# thinksmart-setup-watch.timer looks whether that network is there.
+# Turn it off with: systemctl disable thinksmart-setup-boot
+[Unit]
+Description=Wi-Fi setup at boot when no Wi-Fi network is saved
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/local/sbin/thinksmart-setup-needed
+ExecStart=/usr/bin/systemctl --no-block start thinksmart-setup.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
 # The point-to-point USB recovery link is independent of the configured LAN ranges. UDP 67 is networkd's small
-# DHCP server for the USB host; TCP 8080 is used only while the USB setup server is running, with no listener otherwise.
+# DHCP server for the USB host; TCP 8080 is used only while the setup server is running, with no listener otherwise.
+# The server also binds Wi-Fi and LAN addresses: TCP 8080 is open to the LAN ranges for the same reason (the page
+# itself asks for the root password once initial setup is done).
 iifname "usb0" udp dport 67 accept comment "DHCP server for the USB recovery host"
 iifname "usb0" tcp dport { 22, 8080 } accept comment "ssh and provisioning over the USB recovery link"
+ip saddr $LAN_V4 tcp dport 8080 accept comment "setup server from the LAN (only while it runs)"
+ip6 saddr $LAN_V6 tcp dport 8080 accept comment "setup server from the LAN, IPv6 (only while it runs)"

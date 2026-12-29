@@ -213,6 +213,11 @@ Checked on the device: bit 9 reads 0 with the cover open and 1 with it closed (t
 The sensor keeps streaming with the cover closed (a dark frame). Changes also arrive as `EV_SW` events on the same
 device, for an application that wants to react instead of polling.
 
+The microphone switch goes the other way: bit 4 reads 1 with the microphones on and 0 when they are muted. Muted, it
+cuts them in hardware: the device tree says so, and [home-companion](https://github.com/m0s4ik/home-companion), which
+reads the switch, recorded exact zeros on one device. The sound card's "Headset Jack" input has a bit 4 too, always 0
+here: take the device that also has bit 9.
+
 ## libcamera
 
 **libcamera 0.7.1 of trixie-backports** works (one device, 2026-11-11, installed by hand as below; `CAMERA=1`
@@ -220,7 +225,7 @@ installs the same packages):
 
 ```sh
 # trixie-backports in /etc/apt/sources.list.d/ first (image/README.md#front-camera-optional); no Debian Mesa
-apt install --no-install-recommends libcamera0.7/trixie-backports libcamera-ipa/trixie-backports \
+apt install --no-install-recommends libcamera0.8/trixie-backports libcamera-ipa/trixie-backports \
 	gstreamer1.0-libcamera/trixie-backports gstreamer1.0-tools
 timeout -s INT 6 gst-launch-1.0 -e libcamerasrc ! video/x-raw,width=1280,height=960,format=RGBA ! \
 	filesink location=/run/frames.rgba      # 4,915,200-byte RGBA frames one after the other: take the last one
@@ -266,7 +271,9 @@ The driver is **jethac's** ([jethac/lenovo-thinksmart-view](https://github.com/j
 commit `fe9c0a58`, `kernel/patches/0402-media-i2c-add-samsung-s5kc505a-sensor-driver.patch` plus `0404`, by Jetha
 Chan). `s5kc505a.c` started as the file those two patches create (sha256 `d044ecca…07946fe25`); this repository adds
 the horizontal and vertical flip controls (register 0x0101) with the Bayer order that follows them, so that libcamera
-can turn the upside-down read-out in the sensor (`git log driver/s5kc505a/s5kc505a.c` has the change). It is
+can turn the upside-down read-out in the sensor, and corrects what an error left behind: after one failed stop or
+power-up the camera starts again, and settings the sensor did not take are not the ones the driver declares (tried on
+this kernel with a simulated sensor, not on a device). `git log driver/s5kc505a/s5kc505a.c` has the changes. It is
 **GPL-2.0-only** like the other drivers here (header `SPDX-License-Identifier: GPL-2.0`); the binding
 (`0401`) is `GPL-2.0-only OR BSD-2-Clause`. The device tree patch follows jethac's `0403`, rewritten for the 7.1.3
 source (the original does not apply to it) and with `rotation = <180>` instead of 270; it is **BSD-3-Clause**, like the

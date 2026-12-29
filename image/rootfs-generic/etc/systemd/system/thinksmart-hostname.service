@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Generic images only (GENERIC=1 without DEVICE_HOSTNAME): the image has no /etc/hostname. At the first boot this
+# names the device thinksmart-xxxxxx after its Wi-Fi MAC address, before NetworkManager and avahi start (the name they
+# announce), and writes /etc/hostname, so it runs once. The setup service (thinksmart-setup) may rename it later.
+[Unit]
+Description=Host name from the Wi-Fi MAC address (first boot)
+ConditionFileNotEmpty=!/etc/hostname
+After=systemd-udev-trigger.service msm-firmware-loader.service systemd-remount-fs.service
+Before=network-pre.target NetworkManager.service avahi-daemon.service systemd-hostnamed.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/thinksmart-hostname
+
+[Install]
+WantedBy=multi-user.target

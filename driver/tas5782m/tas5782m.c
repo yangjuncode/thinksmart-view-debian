@@ -53,6 +53,13 @@
  *    location 8C/2A/24,28; TLV -84..0 dB, 0 = mute;
  *  - PRE_PMD only mutes; standby after standby_ms (point 4 above is now
  *    the delayed standby work).
+ *
+ * Changes 2026-12-25 (see README.md):
+ *  - I2C errors are not ignored any more: a write that fails is repeated, a
+ *    load that loses one starts again, the volume is there before the unmute,
+ *    and one line in the log says what happened;
+ *  - the system waits for a load under way before it goes to sleep;
+ *  - no work can be queued after remove().
  */
 
 #include <linux/module.h>
@@ -109,6 +116,81 @@ MODULE_PARM_DESC(volume_mode,
 		 "volume: 0 = digital volume P0 0x3D/0x3E, 1 = DSP fine volume 8C/1E + swap");
 
 /* ========================================================================= */
+/* Register writes                                                            */
+/* ========================================================================= */
+
+/* The firmware and the volume are sent this many times at most, with a pause
+ * in between: 0.1 s for the bus to come back. */
+#define TAS5782M_TRIES     3
+#define TAS5782M_RETRY_MS  50
+
+/*
+ * One register write. If it fails it is repeated once, a moment later: that is
+ * enough for a disturbed transfer. After ten lost in a row the chip is not
+ * there, and repeating would only take time. After a timeout the bus is stuck
+ * and every write would wait seconds for nothing: the rest is not sent, until
+ * somebody clears err.stuck to try again.
+ *
+ * Caller must hold priv->lock, and end the sequence with tas5782m_report().
+ */
+static int tas5782m_write(struct tas5782m_priv *priv, u8 reg, u8 val)
+{
+	struct tas5782m_i2c_errors *err = &priv->err;
+	int ret;
+
+	if (err->stuck) {
+		err->lost++;
+		return -ETIMEDOUT;
+	}
+
+	err->writes++;
+	ret = tas5782m_write_traced(priv, reg, val);
+	if (ret) {
+		if (!err->failed++) {
+			err->first = err->writes;
+			err->first_reg = reg;
+			err->first_val = val;
+			err->first_err = ret;
+		}
+		if (ret != -ETIMEDOUT && err->in_a_row < 10) {
+			usleep_range(1000, 2000);
+			ret = tas5782m_write_traced(priv, reg, val);
+		}
+	}
+	if (!ret) {
+		err->in_a_row = 0;
+		return 0;
+	}
+
+	err->lost++;
+	err->in_a_row++;
+	err->stuck = ret == -ETIMEDOUT;
+	return ret;
+}
+
+/* One line in the log for a whole sequence of writes, only if some failed. */
+static void tas5782m_report(struct tas5782m_priv *priv, const char *what)
+{
+	struct tas5782m_i2c_errors *err = &priv->err;
+	struct device *dev = &priv->client->dev;
+
+	if (err->lost)
+		dev_err_ratelimited(dev,
+			"%s: %d of %d I2C writes failed (first: no. %d, 0x%02x=0x%02x, error %d), "
+			"%d never got through: going on, the sound may be wrong or missing\n",
+			what, err->failed, err->writes, err->first, err->first_reg,
+			err->first_val, err->first_err, err->lost);
+	else if (err->failed)
+		dev_warn_ratelimited(dev,
+			"%s: %d of %d I2C writes failed (first: no. %d, 0x%02x=0x%02x, error %d), "
+			"all got through when repeated\n",
+			what, err->failed, err->writes, err->first, err->first_reg,
+			err->first_val, err->first_err);
+
+	memset(err, 0, sizeof(*err));
+}
+
+/* ========================================================================= */
 /* Book / Page multiplexer helper                                             */
 /* ========================================================================= */
 
@@ -117,15 +199,15 @@ static int tas5782m_set_book_page(struct tas5782m_priv *priv,
 {
 	int ret;
 
-	ret = tas5782m_write_traced(priv, TAS5782M_REG_PAGE, 0x00);
+	ret = tas5782m_write(priv, TAS5782M_REG_PAGE, 0x00);
 	if (ret)
 		return ret;
 
-	ret = tas5782m_write_traced(priv, TAS5782M_REG_BOOK, book);
+	ret = tas5782m_write(priv, TAS5782M_REG_BOOK, book);
 	if (ret)
 		return ret;
 
-	ret = tas5782m_write_traced(priv, TAS5782M_REG_PAGE, page);
+	ret = tas5782m_write(priv, TAS5782M_REG_PAGE, page);
 	if (ret)
 		return ret;
 
@@ -153,18 +235,17 @@ static u8 tas5782m_dig_vol(int v)
 	return TAS5782M_DIG_VOL_0DB + 2 * (TAS5782M_VOLUME_MAX - v);
 }
 
-static void tas5782m_put_coef(struct regmap *rm, unsigned int reg, u32 x)
+/* Byte by byte, as the firmware file does (the swap flag too). */
+static void tas5782m_put_coef(struct tas5782m_priv *priv, u8 reg, u32 x)
 {
-	u8 v[4];
 	int i;
 
-	for (i = 0; i < 4; i++) { v[3 - i] = (u8)(x & 0xFF); x >>= 8; }
-	regmap_bulk_write(rm, reg, v, 4);
+	for (i = 0; i < 4; i++)
+		tas5782m_write(priv, reg + i, (u8)(x >> (24 - 8 * i)));
 }
 
 static void tas5782m_set_fine_volume(struct tas5782m_priv *priv)
 {
-	struct regmap *rm = priv->regmap;
 	u8 flag[4];
 	u32 c[2];
 	int i, tries;
@@ -183,7 +264,7 @@ static void tas5782m_set_fine_volume(struct tas5782m_priv *priv)
 	if (tas5782m_set_book_page(priv, TAS5782M_VOL_BOOK, TAS5782M_SWAP_PAGE))
 		return;
 	for (tries = 0; tries < 5; tries++) {
-		if (regmap_bulk_read(rm, TAS5782M_SWAP_REG, flag, 4) ||
+		if (regmap_bulk_read(priv->regmap, TAS5782M_SWAP_REG, flag, 4) ||
 		    !(flag[0] | flag[1] | flag[2] | flag[3]))
 			break;
 		usleep_range(1000, 2000);
@@ -191,12 +272,12 @@ static void tas5782m_set_fine_volume(struct tas5782m_priv *priv)
 
 	if (tas5782m_set_book_page(priv, TAS5782M_VOL_BOOK, TAS5782M_VOL_PAGE))
 		return;
-	tas5782m_put_coef(rm, TAS5782M_VOL_CH_LEFT, c[0]);
-	tas5782m_put_coef(rm, TAS5782M_VOL_CH_RIGHT, c[1]);
+	tas5782m_put_coef(priv, TAS5782M_VOL_CH_LEFT, c[0]);
+	tas5782m_put_coef(priv, TAS5782M_VOL_CH_RIGHT, c[1]);
 
 	if (tas5782m_set_book_page(priv, TAS5782M_VOL_BOOK, TAS5782M_SWAP_PAGE))
 		return;
-	tas5782m_put_coef(rm, TAS5782M_SWAP_REG, 0x00000001);
+	tas5782m_put_coef(priv, TAS5782M_SWAP_REG, 0x00000001);
 }
 
 static void tas5782m_set_volume(struct tas5782m_priv *priv)
@@ -208,21 +289,22 @@ static void tas5782m_set_volume(struct tas5782m_priv *priv)
 	if (volume_mode == 1) {
 		/* DSP fine volume; the DAC digital volume stays at 0 dB */
 		tas5782m_set_fine_volume(priv);
-		tas5782m_set_book_page(priv, 0x00, 0x00);
-		tas5782m_write_traced(priv, TAS5782M_DIG_VOL_LEFT,
-				      TAS5782M_DIG_VOL_0DB);
-		tas5782m_write_traced(priv, TAS5782M_DIG_VOL_RIGHT,
-				      TAS5782M_DIG_VOL_0DB);
+		if (tas5782m_set_book_page(priv, 0x00, 0x00))
+			return;	/* still at the coefficients of the DSP */
+		tas5782m_write(priv, TAS5782M_DIG_VOL_LEFT,
+			       TAS5782M_DIG_VOL_0DB);
+		tas5782m_write(priv, TAS5782M_DIG_VOL_RIGHT,
+			       TAS5782M_DIG_VOL_0DB);
 		return;
 	}
 
 	/* DAC digital volume; the DSP fine volume stays as the firmware set it */
 	tas5782m_set_book_page(priv, 0x00, 0x00);
-	tas5782m_write_traced(priv, TAS5782M_DIG_VOL_CTRL, 0x00);
-	tas5782m_write_traced(priv, TAS5782M_DIG_VOL_LEFT,
-			      tas5782m_dig_vol(priv->vol[0]));
-	tas5782m_write_traced(priv, TAS5782M_DIG_VOL_RIGHT,
-			      tas5782m_dig_vol(priv->vol[1]));
+	tas5782m_write(priv, TAS5782M_DIG_VOL_CTRL, 0x00);
+	tas5782m_write(priv, TAS5782M_DIG_VOL_LEFT,
+		       tas5782m_dig_vol(priv->vol[0]));
+	tas5782m_write(priv, TAS5782M_DIG_VOL_RIGHT,
+		       tas5782m_dig_vol(priv->vol[1]));
 }
 
 /*
@@ -263,14 +345,28 @@ static void tas5782m_parse_fine_volume(struct tas5782m_priv *priv)
 
 /*
  * Caller must hold priv->lock and priv->is_powered must be true.
- * Volume is pushed first so an unmute does not pop to a stale level.
+ * Volume is pushed first so an unmute does not pop to a stale level. The
+ * firmware leaves the chip at 0 dB, full volume: if the volume does not get
+ * there the chip stays muted while it is sent again. The last try unmutes in
+ * any case, so that an error never leaves the speaker silent for good.
  */
 static void tas5782m_refresh(struct tas5782m_priv *priv)
 {
-	tas5782m_set_volume(priv);
-	tas5782m_write_traced(priv, TAS5782M_CTRL3,
-			      priv->is_muted ? TAS5782M_MUTE
-					     : TAS5782M_NORMAL_VOLUME);
+	int lost = priv->err.lost;
+	int tries = TAS5782M_TRIES;
+	bool mute;
+
+	for (;;) {
+		priv->err.lost = lost;
+		priv->err.stuck = false;
+		tas5782m_set_volume(priv);
+		mute = priv->is_muted || (priv->err.lost > lost && tries > 1);
+		tas5782m_write(priv, TAS5782M_CTRL3,
+			       mute ? TAS5782M_MUTE : TAS5782M_NORMAL_VOLUME);
+		if (priv->err.lost == lost || --tries == 0)
+			break;
+		msleep(TAS5782M_RETRY_MS);
+	}
 }
 
 /* ========================================================================= */
@@ -319,27 +415,58 @@ static int tas5782m_cache_firmware(struct tas5782m_priv *priv)
 /* Stream-start work — preboot + firmware + initial refresh                  */
 /* ========================================================================= */
 
+/* With @strict it ends at the first write that is lost: many of these pairs
+ * select a page, and without one the next would go to the wrong place. */
 static int tas5782m_send_cfg(struct tas5782m_priv *priv,
-			     const u8 *data, size_t len)
+			     const u8 *data, size_t len, bool strict)
 {
 	size_t i;
 	int ret;
-	int first_err = 0;
 
 	for (i = 0; i + 1 < len; i += 2) {
-		ret = regmap_write(priv->regmap, data[i], data[i + 1]);
-		if (ret)
-			if (!first_err)
-				first_err = ret;
-	}
-
-	if (first_err) {
-		tas5782m_trace(priv, TAS5782M_PHASE_INIT,
-			       "send_cfg completed with write errors (first=%d)\n",
-			       first_err);
+		ret = tas5782m_write(priv, data[i], data[i + 1]);
+		if (ret && strict)
+			return ret;
 	}
 
 	return 0;
+}
+
+/* Reset, DSP boot and firmware. The reset puts right what was lost before. */
+static int tas5782m_load(struct tas5782m_priv *priv, bool strict)
+{
+	int ret;
+
+	priv->err.lost = 0;
+	priv->err.stuck = false;
+
+	ret = tas5782m_send_cfg(priv, tas5782m_dsp_init, tas5782m_dsp_init_len,
+				strict);
+	if (ret)
+		return ret;
+
+	/* DSP needs ~5 ms to boot internally before accepting firmware blob */
+	usleep_range(5000, 15000);
+
+	ret = tas5782m_send_cfg(priv, priv->dsp_cfg_data, priv->dsp_cfg_len,
+				strict);
+	if (ret)
+		return ret;
+
+#ifdef TAS5782M_DEBUG
+	atomic_inc(&priv->dbg.n_firmware_load);
+#endif
+
+	/* The firmware's first write (reg 0x02=0x80) triggers an internal
+	 * register reload that restores page-0 defaults, including reg 0x59=0x11
+	 * (auto-mute enabled for both channels). Disable it here, after firmware
+	 * completes, so silence zeros from WP keep-alive don't trigger auto-mute
+	 * before real audio arrives. Firmware ends in book 0/page 0 so no
+	 * book/page switch is needed, unless it lost some writes. */
+	if (priv->err.lost)
+		tas5782m_set_book_page(priv, 0x00, 0x00);
+	ret = tas5782m_write(priv, TAS5782M_AUTOMUTE_CTRL, 0x00);
+	return strict ? ret : 0;
 }
 
 /*
@@ -355,7 +482,7 @@ static void tas5782m_do_work(struct work_struct *work)
 {
 	struct tas5782m_priv *priv =
 		container_of(work, struct tas5782m_priv, work);
-	int ret;
+	int tries;
 
 	mutex_lock(&priv->lock);
 
@@ -367,8 +494,9 @@ static void tas5782m_do_work(struct work_struct *work)
 		 * with RQST=0): the chip resumes by itself once the clocks are
 		 * back; PLAY is written again just in case. */
 		tas5782m_set_book_page(priv, 0x00, 0x00);
-		tas5782m_write_traced(priv, TAS5782M_CTRL2, TAS5782M_MODE_PLAY);
+		tas5782m_write(priv, TAS5782M_CTRL2, TAS5782M_MODE_PLAY);
 		tas5782m_refresh(priv);
+		tas5782m_report(priv, "stream start");
 		tas5782m_trace(priv, TAS5782M_PHASE_PLAY,
 			       "stream-start: chip already powered, refresh only\n");
 		mutex_unlock(&priv->lock);
@@ -383,27 +511,33 @@ static void tas5782m_do_work(struct work_struct *work)
 	atomic_inc(&priv->dbg.n_play_attempted);
 #endif
 
-	ret = tas5782m_send_cfg(priv, tas5782m_dsp_init, tas5782m_dsp_init_len);
-	if (ret)
-		dev_err(&priv->client->dev,
-			"stream-start: preboot send_cfg reported: %d\n", ret);
-
-	/* DSP needs ~5 ms to boot internally before accepting firmware blob */
-	usleep_range(5000, 15000);
-
-	tas5782m_send_cfg(priv, priv->dsp_cfg_data, priv->dsp_cfg_len);
-
-#ifdef TAS5782M_DEBUG
-	atomic_inc(&priv->dbg.n_firmware_load);
-#endif
-
-	/* The firmware's first write (reg 0x02=0x80) triggers an internal
-	 * register reload that restores page-0 defaults, including reg 0x59=0x11
-	 * (auto-mute enabled for both channels). Disable it here, after firmware
-	 * completes, so silence zeros from WP keep-alive don't trigger auto-mute
-	 * before real audio arrives. Firmware ends in book 0/page 0 so no
-	 * book/page switch is needed. */
-	tas5782m_write_traced(priv, TAS5782M_AUTOMUTE_CTRL, 0x00);
+	/* When a write is lost the load starts again from the reset. The last try
+	 * goes on to the end whatever happens and the chip plays with what it
+	 * got, as it always did: if there is a write that it refuses every time
+	 * without harm (just after the reset, for instance), the speaker must not
+	 * go silent for that. The next loads of such a chip are not repeated. */
+	tries = priv->load_lossy ? 1 : TAS5782M_TRIES;
+	while (tas5782m_load(priv, tries > 1)) {
+		tries--;
+		if (!priv->err.stuck) {
+			/* the end of the firmware takes the mute off, at 0 dB */
+			tas5782m_set_book_page(priv, 0x00, 0x00);
+			tas5782m_write(priv, TAS5782M_CTRL3, TAS5782M_MUTE);
+		}
+		msleep(TAS5782M_RETRY_MS);
+	}
+	if (priv->err.stuck && priv->load_lossy) {
+		/* that was the only try: one timeout must not cost the stream */
+		msleep(TAS5782M_RETRY_MS);
+		tas5782m_load(priv, false);
+	}
+	priv->load_lossy = priv->err.lost > 0;
+	if (priv->err.stuck) {
+		/* No firmware in the chip: the next stream loads it again. */
+		tas5782m_report(priv, "stream start");
+		mutex_unlock(&priv->lock);
+		return;
+	}
 
 	/* Always unmute on stream start — mute_stream handles re-muting.
 	 * The preboot sequence set CTRL3=MUTE; this ungate runs after firmware
@@ -411,6 +545,7 @@ static void tas5782m_do_work(struct work_struct *work)
 	priv->is_muted = false;
 	priv->is_powered = true;
 	tas5782m_refresh(priv);
+	tas5782m_report(priv, "stream start");
 
 #ifdef TAS5782M_DEBUG
 	atomic_inc(&priv->dbg.n_play_success);
@@ -443,7 +578,10 @@ static int tas5782m_trigger(struct snd_pcm_substream *substream, int cmd,
 		 * if it already went to standby, do_work reloads everything. */
 		WRITE_ONCE(priv->stream_active, true);
 		cancel_delayed_work(&priv->standby_work);
-		schedule_work(&priv->work);
+		/* Freezable, like the standby: before it goes to sleep the
+		 * system waits for a load under way, or the I2C controller
+		 * would lose its clocks in the middle of it. */
+		queue_work(system_freezable_wq, &priv->work);
 		break;
 
 	case SNDRV_PCM_TRIGGER_STOP:
@@ -471,8 +609,10 @@ static int tas5782m_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
 
 	mutex_lock(&priv->lock);
 	priv->is_muted = mute;
-	if (priv->is_powered)
+	if (priv->is_powered) {
 		tas5782m_refresh(priv);
+		tas5782m_report(priv, "mute");
+	}
 	mutex_unlock(&priv->lock);
 
 	return 0;
@@ -485,16 +625,13 @@ static int tas5782m_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
 /* Caller must hold priv->lock. */
 static void tas5782m_enter_standby(struct tas5782m_priv *priv)
 {
-	int ret;
-
 	priv->is_powered = false;
-	tas5782m_write_traced(priv, TAS5782M_REG_PAGE, 0x00);
-	tas5782m_write_traced(priv, TAS5782M_REG_BOOK, 0x00);
-	ret = tas5782m_write_traced(priv, TAS5782M_CTRL2, TAS5782M_MODE_HIZ);
-	if (ret)
-		/* Not fatal: is_powered=false makes the next stream redo
-		 * reset + firmware anyway. */
-		dev_warn(&priv->client->dev, "standby write failed: %d\n", ret);
+	tas5782m_write(priv, TAS5782M_REG_PAGE, 0x00);
+	tas5782m_write(priv, TAS5782M_REG_BOOK, 0x00);
+	tas5782m_write(priv, TAS5782M_CTRL2, TAS5782M_MODE_HIZ);
+	/* Errors are not fatal: is_powered=false makes the next stream redo
+	 * reset + firmware anyway. */
+	tas5782m_report(priv, "standby");
 	tas5782m_trace(priv, TAS5782M_PHASE_DAPM, "chip to standby (HIZ)\n");
 }
 
@@ -532,10 +669,11 @@ static int tas5782m_dac_event(struct snd_soc_dapm_widget *w,
 			 * chip ramps down); keep DSP and firmware loaded. */
 			priv->is_muted = true;
 			tas5782m_set_book_page(priv, 0x00, 0x00);
-			tas5782m_write_traced(priv, TAS5782M_CTRL3,
-					      TAS5782M_MUTE);
+			tas5782m_write(priv, TAS5782M_CTRL3, TAS5782M_MUTE);
+			tas5782m_report(priv, "stream end");
 			if (delay > 0)
-				mod_delayed_work(system_wq, &priv->standby_work,
+				mod_delayed_work(system_freezable_wq,
+						 &priv->standby_work,
 						 msecs_to_jiffies(delay));
 			tas5782m_trace(priv, TAS5782M_PHASE_DAPM,
 				       "PRE_PMD: muted, standby in %d ms\n", delay);
@@ -607,8 +745,10 @@ static int tas5782m_vol_put(struct snd_kcontrol *kcontrol,
 		priv->vol[0] = v0;
 		priv->vol[1] = v1;
 		changed = 1;
-		if (priv->is_powered)
+		if (priv->is_powered) {
 			tas5782m_refresh(priv);
+			tas5782m_report(priv, "volume");
+		}
 
 		tas5782m_trace(priv, TAS5782M_PHASE_VOL,
 			       "vol_put L=%d R=%d\n", v0, v1);
@@ -776,8 +916,16 @@ static void tas5782m_i2c_remove(struct i2c_client *i2c)
 {
 	struct tas5782m_priv *priv = i2c_get_clientdata(i2c);
 
-	cancel_work_sync(&priv->work);
-	cancel_delayed_work_sync(&priv->standby_work);
+	/* devm takes the card away only after this function: a stream that is
+	 * still open is closed then, and its trigger or PRE_PMD would queue the
+	 * work again, to run on freed memory. Disabled, it cannot be queued. */
+	disable_work_sync(&priv->work);
+	disable_delayed_work_sync(&priv->standby_work);
+
+	/* From here on nothing writes to the chip, which goes off now. */
+	mutex_lock(&priv->lock);
+	priv->is_powered = false;
+	mutex_unlock(&priv->lock);
 
 	if (priv->gpio_pdn)
 		gpiod_set_value_cansleep(priv->gpio_pdn, 0);

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# One check of thinksmart-setup-watch.timer: starts the Wi-Fi setup when a device with a saved Wi-Fi network has been
+# without any network for OFFLINE_MINUTES (/etc/default/thinksmart-setup, docs/wifi-setup.md).
+[Unit]
+Description=Start the Wi-Fi setup when the saved network stays away
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/thinksmart-setup-watch
+# not three lines in the journal every minute (starting, finished), only the one that says why the setup starts
+SyslogLevel=notice
+LogLevelMax=notice

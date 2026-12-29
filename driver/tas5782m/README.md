@@ -3,7 +3,8 @@
 Out-of-tree ASoC codec driver for the Texas Instruments TAS5782M amplifier of the ThinkSmart View (I²C bus 1,
 address 0x49). **Written by [rickx](https://github.com/rickx)** for
 [rickx/ubuntu-thinksmart](https://github.com/rickx/ubuntu-thinksmart/tree/main/sources/driver) (GPL-2.0), copied on
-2026-11-02 and **modified on 2026-11-03** (hardware volume and delayed standby, see [Changes](#changes-2026-11-03)).
+2026-11-02 and **modified on 2026-11-03** (hardware volume and delayed standby, see [Changes](#changes-2026-11-03))
+and on **2026-12-25** (I²C errors, see [Changes](#changes-2026-12-25)).
 Licensed **GPL-2.0-only** ([LICENSE](LICENSE)) while the rest of this repository is GPL-3.0-or-later. See the header
 of `tas5782m.c` for its own credits (TI reference driver, Lenovo OSS package, earlier TI smart-amp drivers).
 
@@ -61,8 +62,10 @@ Copy the module and `install-module.sh` to the device, stop every program that p
 
 It checks the vermagic, refuses to go on while `/dev/snd` is open, installs into
 `/usr/lib/modules/7.1.3-msm8953/extra/`, runs `depmod`, unbinds the codec and reloads the module, then restarts
-`thinksmart-audio` (which sets the volume again). If the old module cannot be unloaded, or the card does not come back
-within 30 s, it reboots the device: the new module is already in place. It plays no sound.
+`thinksmart-audio` (which sets the volume again). If a program opens the card in the meantime it stops before the
+unbind: the new module is installed and loads at the next boot, or when the script runs again. If the old module cannot
+be unloaded, or the card does not come back within 30 s, it reboots the device: the new module is already in place. It
+plays no sound.
 
 ## Usage
 
@@ -86,6 +89,45 @@ within 30 s, it reboots the device: the new module is already in place. It plays
 | `standby_ms` | `3000` | after a stream ends the amplifier is only muted; it goes to standby after this many ms without a new stream. `0` = standby at once (old behaviour), negative = never. Can be changed at runtime in `/sys/module/snd_soc_tas5782m/parameters/standby_ms` |
 
 Set them in `/etc/modprobe.d/tas5782m.conf`, e.g. `options snd_soc_tas5782m standby_ms=10000`.
+
+### When writes to the chip fail
+
+The first sound after the standby is about 1540 I²C writes in half a second. If some of them fail the driver sends them
+again, and says so in one line of the log (`journalctl -k | grep tas5782m`). Two examples, from the made-up chip of
+the tests:
+
+```
+stream start: 1 of 1543 I2C writes failed (first: no. 812, 0x60=0x00, error -6), all got through when repeated
+stream start: 3 of 1556 I2C writes failed (first: no. 5, 0x00=0x00, error -6), 1 never got through: going on,
+the sound may be wrong or missing
+```
+
+- A write that fails is repeated once, a millisecond later. If it fails again everything is sent again from the reset,
+  three times at most: that sound starts late.
+- The third time the driver goes on to the end even without that write, and the chip plays with what it got. There may
+  be a write that it refuses every time without harm, and a speaker that works must not go silent for that. The next
+  sounds do not wait for this: everything is sent only once, until a start without errors.
+- The firmware leaves the chip at full volume, so the driver takes the mute off only when the volume has been written.
+  If it does not get there in three times (0.1 s) the mute goes off all the same.
+- When a write ends in a timeout the bus is stuck and the rest is not sent: that sound is missing, and the next one
+  starts again from the reset.
+
+The first line now and then is nothing to worry about. The second one at every first sound, always with the same number,
+is a write that the chip always refuses: please open an issue with that line, because nobody has seen one yet.
+
+## Changes 2026-12-25
+
+- **I²C errors** were ignored: after one failed write the speaker could stay silent, play at full volume or with the
+  DSP half configured, as long as sounds followed each other within `standby_ms`, and the log said nothing. With a bus
+  that was stuck the driver waited for a timeout at each of the 1540 writes. What it does now is
+  [above](#when-writes-to-the-chip-fail). Without errors the chip gets the same writes at the same moments as before.
+- **Sleep**: the system waits for a load under way before it goes to sleep (freezable workqueue). Before, the I²C
+  controller could lose its clocks in the middle of it.
+- **`unbind` while a program is playing** left the delayed standby to run on freed memory 3 s later. Now no work can be
+  queued once the driver is on its way out.
+
+Not tried on a device yet: only on a made-up chip, with each write failing in turn (`image/tests/test_tas5782m.py`), and
+on the 7.1.3 kernel in a virtual machine.
 
 ## Changes 2026-11-03
 

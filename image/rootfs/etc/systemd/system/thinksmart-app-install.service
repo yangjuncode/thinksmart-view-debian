@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Installs the applications ticked in the Wi-Fi setup (docs/wifi-setup.md, "Applications"): started by
+# thinksmart-setup once the device is online, never by itself. Each is the latest stable release (or, asked for on the
+# page, a newer release candidate) of a repository listed in /etc/thinksmart-setup/apps.d, checked against the
+# release's SHA-256, and its own installer run as root.
+[Unit]
+Description=Install the applications chosen in the Wi-Fi setup
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/var/lib/thinksmart-setup/apps.request
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/thinksmart-app-install run
+RuntimeDirectory=thinksmart-app-install
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=90min

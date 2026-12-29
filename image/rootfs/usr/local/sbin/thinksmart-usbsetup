@@ -1,8 +1,9 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
-# Small USB-only HTTP setup server. It is started manually from the settings application, binds only the recovery
-# address on usb0, and exits when the USB host disconnects.
+# Small HTTP setup server for first-time configuration. It is started manually from the settings application,
+# binds every interface (the USB recovery link, Wi-Fi and the LAN), shows an URL for each address it can be
+# reached on, and stops when it can no longer be reached or when setup completes.
 
 import base64
 import ctypes
@@ -21,7 +22,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-BIND_ADDRESS = "172.16.42.1"
+BIND_ADDRESS = "0.0.0.0"
 PORT = 8080
 USB_INTERFACE = "usb0"
 DONE_MARKER = "/var/lib/thinksmart/usb-setup-done"
@@ -65,6 +66,33 @@ def usb_connected():
             return f.read().strip() == "1"
     except OSError:
         return False
+
+
+def local_addresses():
+    """(interface, IPv4 address) of every interface that is up with a global address, usb0 first."""
+    addresses = []
+    try:
+        proc = subprocess.run(
+            ["ip", "-o", "-4", "addr", "show", "scope", "global"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return addresses
+    for line in proc.stdout.splitlines():
+        # "2: wlan0    inet A.B.C.D/PREFIX brd ... scope global ..."
+        match = re.match(r"\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/\d+", line)
+        if match and match.group(1) != "lo":
+            addresses.append((match.group(1), match.group(2)))
+    addresses.sort(key=lambda item: item[0] != USB_INTERFACE)
+    return addresses
+
+
+def setup_urls():
+    return [f"http://{address}:{PORT}/" for _interface, address in local_addresses()]
+
+
+def other_network_available():
+    return any(interface != USB_INTERFACE for interface, _address in local_addresses())
 
 
 def root_shadow_hash():
@@ -444,9 +472,9 @@ for (const input of document.querySelectorAll('input[type=file][data-fill]')) {{
 
 def login_page(error=""):
     message = f'<p class="error">{esc(error)}</p>' if error else ""
-    return page_shell("ThinkSmart USB setup login", f"""
-<h1>ThinkSmart USB setup</h1>
-<p class="notice">This HTTP server is available only on the direct USB recovery link.</p>
+    return page_shell("ThinkSmart setup login", f"""
+<h1>ThinkSmart setup</h1>
+<p class="notice">This page configures Wi-Fi, the root password and ssh keys. It is reachable on the USB link and on the local network while the server runs.</p>
 {message}
 <section>
 <h2>Sign in</h2>
@@ -502,9 +530,11 @@ def main_page(message="", error="", networks=None):
     if networks is None:
         networks, _scan_error = wifi_scan(force=False)
     network_rows = render_network_rows(networks)
-    return page_shell("ThinkSmart USB setup", f"""
-<h1>ThinkSmart USB setup</h1>
-<p class="muted">USB address: http://{BIND_ADDRESS}:{PORT} · Wi-Fi: {esc(wifi_state())} · root password: {password_state} · ssh keys: {key_state} · initial setup: {done_state}</p>
+    urls = setup_urls()
+    addresses = "<br>".join(esc(url) for url in urls) if urls else "none yet"
+    return page_shell("ThinkSmart setup", f"""
+<h1>ThinkSmart setup</h1>
+<p class="muted">Addresses: {addresses} · Wi-Fi: {esc(wifi_state())} · root password: {password_state} · ssh keys: {key_state} · initial setup: {done_state}</p>
 {logout}
 {initial}
 {notice}
@@ -730,18 +760,20 @@ class Handler(BaseHTTPRequestHandler):
         initial_open_mode = False
         clear_sessions()
         try:
-            self.send_html(page_shell("ThinkSmart USB setup complete", """
+            self.send_html(page_shell("ThinkSmart setup complete", """
 <h1>Initial setup complete</h1>
-<p class="ok">The root password and any submitted settings were saved. This USB setup server is stopping now.</p>
+<p class="ok">The root password and any submitted settings were saved. This setup server is stopping now.</p>
 <p>Future access from <strong>Settings → USB</strong> requires the root password. ssh password authentication remains disabled.</p>
 """))
         finally:
             stop_server_soon(self.server)
 
 
-def usb_monitor(server):
+def network_monitor(server):
+    # The USB link is the usual reason the server runs, but it also answers on Wi-Fi and the LAN: stop only when
+    # neither a USB host nor any other address can still reach it.
     while not stop_event.wait(1.0):
-        if not usb_connected():
+        if not usb_connected() and not other_network_available():
             threading.Thread(target=server.shutdown, daemon=True).start()
             return
 
@@ -768,12 +800,12 @@ def main():
         return 2
 
     initial_open_mode = not setup_done() and not root_password_is_set()
-    if not usb_connected():
-        print(f"thinksmart-usbsetup: no USB host connected on {USB_INTERFACE}", file=sys.stderr)
+    if not usb_connected() and not other_network_available():
+        print("thinksmart-usbsetup: no USB host and no other address to listen on", file=sys.stderr)
         return 2
 
     server = SetupHTTPServer((BIND_ADDRESS, PORT), Handler)
-    monitor = threading.Thread(target=usb_monitor, args=(server,), daemon=True)
+    monitor = threading.Thread(target=network_monitor, args=(server,), daemon=True)
     monitor.start()
 
     def terminate(_signum, _frame):
@@ -782,7 +814,8 @@ def main():
 
     signal.signal(signal.SIGTERM, terminate)
     signal.signal(signal.SIGINT, terminate)
-    print(f"thinksmart-usbsetup: listening on http://{BIND_ADDRESS}:{PORT} ({'initial setup open' if initial_open_mode else 'root password required'})", file=sys.stderr)
+    urls = ", ".join(setup_urls()) or "no address yet"
+    print(f"thinksmart-usbsetup: listening on {urls} ({'initial setup open' if initial_open_mode else 'root password required'})", file=sys.stderr)
     try:
         server.serve_forever(poll_interval=0.5)
     finally:

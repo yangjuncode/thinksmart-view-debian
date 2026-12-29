@@ -1,0 +1,44 @@
+#!/usr/bin/python3 -IS
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+"""thinksmart-console-back FBTERM_PID: the status screen again, when an application that had the screen stops.
+
+A program that draws on the screen puts its terminal in graphics mode and, when it stops, back in text mode. At that
+moment the kernel draws its own text, which here is an empty screen, over what fbterm had drawn, and tells nobody. If
+the application was started from the page, that terminal is the one of the setup (CONSOLE_VT), where nobody draws any
+more. The kernel says when it happens (VT_WAITEVENT), so this process sleeps until then: no timers. It never acts while
+an application has the screen, and any other terminal is left alone. thinksmart-console.service starts it."""
+import fcntl
+import os
+import signal
+import struct
+import sys
+
+VT_GETSTATE, VT_ACTIVATE, VT_WAITEVENT, KDGETMODE, VT_EVENT_UNBLANK = 0x5603, 0x5606, 0x560E, 0x4B3B, 4
+SETUP_RUNS = "/run/thinksmart-setup/state.json"
+
+
+def main(fbterm, setup_vt):
+    with open("/dev/tty0", "rb", buffering=0) as tty:
+        # an application may have stopped while this was not running: its unit can keep the status away (Conflicts=)
+        front, graphics = bytearray(6), bytearray(4)
+        fcntl.ioctl(tty, VT_GETSTATE, front)
+        fcntl.ioctl(tty, KDGETMODE, graphics)
+        if struct.unpack("3H", front)[0] == setup_vt and not any(graphics) and not os.path.exists(SETUP_RUNS):
+            fcntl.ioctl(tty, VT_ACTIVATE, 1)
+        while True:
+            # struct vt_event { unsigned int event, oldev, newev, pad[4]; }: newev is the terminal
+            event = bytearray(struct.pack("7I", VT_EVENT_UNBLANK, 0, 0, 0, 0, 0, 0))
+            try:
+                fcntl.ioctl(tty, VT_WAITEVENT, event)
+            except InterruptedError:                    # the device was suspended meanwhile
+                continue
+            vt = struct.unpack("7I", event)[2]
+            if vt == 1:
+                os.kill(fbterm, signal.SIGUSR2)         # what the kernel sends it too: your terminal is in front, draw
+            elif vt == setup_vt and not os.path.exists(SETUP_RUNS):
+                fcntl.ioctl(tty, VT_ACTIVATE, 1)
+
+
+if __name__ == "__main__":
+    main(int(sys.argv[1]), int(os.environ.get("CONSOLE_VT") or 8))

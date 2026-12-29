@@ -1,0 +1,34 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Run every minute by thinksmart-setup-watch.timer: a device with a saved Wi-Fi network that has had no network at
+# all for OFFLINE_MINUTES (the router was replaced, the password changed, the device moved) starts the Wi-Fi setup
+# by itself. The setup leaves the Wi-Fi interface to NetworkManager, which goes on trying the saved network: when a
+# router that was only switched off is back and nobody has opened the page, the setup closes. It also closes after
+# FALLBACK_MINUTES without changes, and this script starts it again OFFLINE_MINUTES later.
+# OFFLINE_MINUTES=0 in /etc/default/thinksmart-setup turns this off. A device without any saved network is
+# thinksmart-setup-boot's business, not this script's.
+set -u
+OFFLINE_MINUTES=10
+# shellcheck disable=SC1090
+[ -r "${SETUP_DEFAULTS:=/etc/default/thinksmart-setup}" ] && . "$SETUP_DEFAULTS"
+STAMP=/run/thinksmart-setup-watch
+NEEDED=${SETUP_NEEDED:-/usr/local/sbin/thinksmart-setup-needed}
+
+case "$OFFLINE_MINUTES" in ''|*[!0-9]*|0) rm -f "$STAMP"; exit 0 ;; esac
+# the setup is running, or there is no saved network (the setup at boot handles that): nothing to time
+if systemctl is-active --quiet thinksmart-setup.service || "$NEEDED" >/dev/null 2>&1; then rm -f "$STAMP"; exit 0; fi
+# Wi-Fi switched off on purpose is not a lost network
+[ "$(nmcli -t -f WIFI radio 2>/dev/null)" = enabled ] || { rm -f "$STAMP"; exit 0; }
+# any connection that is up (Wi-Fi, or Ethernet on a USB adapter) counts as online
+if nmcli -t -f TYPE,STATE device 2>/dev/null | grep -Eq '^(wifi|ethernet):connected'; then rm -f "$STAMP"; exit 0; fi
+
+# The file counts the checks in a row that found no network, one a minute. Not the seconds: /proc/uptime goes on while
+# the device is suspended, and after a night with the router off it would wake up to an open setup network.
+checks=$(cat "$STAMP" 2>/dev/null || true)
+case "$checks" in ''|*[!0-9]*) checks=0 ;; esac
+[ "$checks" -ge "$OFFLINE_MINUTES" ] || { echo $((checks + 1)) > "$STAMP"; exit 0; }
+rm -f "$STAMP"
+echo "no network for $OFFLINE_MINUTES minutes with a saved Wi-Fi network: starting the Wi-Fi setup"
+touch /run/thinksmart-setup-opened
+exec systemctl --no-block start thinksmart-setup.service

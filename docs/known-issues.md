@@ -46,12 +46,27 @@
   stop the transient prewarm helper, unmount only the trial bind layers on
   `/usr/share/wireplumber/scripts/thinksmart-voice.lua` (check `findmnt` after each), then restart the root
   user's `wireplumber.service`.
+- **Amplifier power-up**: after a stream the amplifier is muted and goes to standby `standby_ms` later (default 3 s,
+  see [driver/tas5782m/README.md](../driver/tas5782m/README.md)). The first sound after standby still needs ~0.5 s for
+  the DSP firmware to load, which swallows short sounds: start them with ~600 ms of silence, raise `standby_ms`, or keep
+  the pcm open. Sounds within `standby_ms` of the previous one start at once.
+- **A sound that is missing, wrong or at full volume** can be a write to the amplifier that did not get through. The
+  driver repeats those that fail and says in the log when it did not manage: `journalctl -k | grep tas5782m`
+  ([what the lines mean](../driver/tas5782m/README.md#when-writes-to-the-chip-fail)). Not seen on a device yet.
 - **Playback does not restart after a stop or an underrun** (stock q6asm modules): after `snd_pcm_drop()` or an
   underrun followed by `snd_pcm_prepare()`, playback does not restart (nothing reaches the DSP) or the driver sends
   bogus buffers, depending on the period size; an underrun itself is never detected, and drain ends only on its
   timeout. A fix is in [driver/q6asm](../driver/q6asm/README.md): the two modules rebuilt with three patches,
   optional, v0.5, tested on a device. Without them: keep the pcm open and fed (silence when there is nothing to
   play), or close and reopen it instead of dropping and preparing.
+- **The end of a sound is missing, or a short sound is not heard at all**: the driver plays only whole periods, with the
+  rebuilt q6asm modules too, and the drain of such a sound ends with an error after its timeout. A program that plays
+  completes its last period with silence, and adds 30 ms more if it closes the pcm right after the drain. `aplay` does
+  the first by itself; `ffmpeg -f alsa`, `mpg123` and `mpv` do not. From a shell: `ffmpeg -i FILE -f wav - | aplay`
+  ([details](../driver/q6asm/README.md#what-it-does-not-fix)).
+- **Sound in fragments from a program with a small buffer** (rebuilt q6asm modules): the DSP takes 20 to 30 ms ahead,
+  and a buffer that is not longer than that is always empty. Use at least 40 ms, filled before the start; for SDL 2,
+  blocks of 2048 frames ([details](../driver/q6asm/README.md#what-it-does-not-fix)).
 
 ## Wi-Fi
 
@@ -73,11 +88,12 @@
 
 ## Boot
 
-- **Boot time**: about 11 s (`systemd-analyze`) since v0.6, about 14 s in v0.4 and v0.5. Up to v0.3 the postmarketOS initramfs lost 10 s waiting for
+- **Boot time**: about 9 s (`systemd-analyze`) since v0.6 with lk2nd 23.1, which the installation script writes, about
+  11 s with the older lk2nd; about 14 s in v0.4 and v0.5. Up to v0.3 the postmarketOS initramfs lost 10 s waiting for
   `/dev/fb0`, which cannot appear there (no modules in it); since v0.4 `deviceinfo_no_framebuffer=true` on the
   kernel command line skips the wait, with no change to the initramfs ([boot.md](boot.md#kernel-command-line)). The
   largest pieces left are in files the image takes as they are: ~2 s before the initramfs's udev starts (it ends at
-  `random: crng init done`), `check_keys` (~1 s, a `sleep 1`) and the sub-partition mapping (~1 s): all in the initramfs, not planned yet.
+  `random: crng init done`; gone with lk2nd 23.1), `check_keys` (~1 s, a `sleep 1`) and the sub-partition mapping (~1 s): all in the initramfs, not planned yet.
   The 2.5 s of `msm-firmware-loader.service` are 0.3 s since v0.6. Timeline in [boot.md](boot.md#boot-time).
 - **Open: a slow boot now and then** (85 s once in v0.4, 62 s once in seven boots on 2026-12-09). The second one
   has the same signature as the first, described below: normal up to ~1 s of kernel time, then everything bound by
@@ -105,6 +121,25 @@
   **If it happens again**, the boot report has recorded it: `journalctl -t thinksmart-boot -p warning` lists the
   `SLOW` boots, each followed by the samples taken while it was slow, the CPU clock state and the order of the two
   kernel messages ([boot.md](boot.md#boot-report)). Copy that journal somewhere else before rebooting: it is in RAM.
+- **A device that worked stays black after a power cut and does not join the network** (the generic image v0.6-rc1):
+  the disk can be damaged in a way that the check made at every boot does not dare to repair without asking. It waits
+  for a key, for ever, and nothing on the screen says so. A minute after plugging the device in, press **Volume Up**:
+  Debian starts. Not in the first half minute: if the key is already down when the initramfs looks at the keys, it
+  stops the boot until the power is cut again. The damage is still there, and every boot asks again until it is
+  repaired, from Debian, as root:
+
+  ```sh
+  sync; echo u > /proc/sysrq-trigger       # from here on nothing is written to the disk
+  e2fsck -fy "$(findmnt -no SOURCE /)"     # files that lost their name go to /lost+found
+  echo b > /proc/sysrq-trigger             # restarts at once
+  ```
+
+  From v0.6 on, the images made with `fetch-parts-mirror.sh`, like the generic one, repair the disk by themselves and
+  go on: `journalctl -t thinksmart` tells when they did. All this was tried with whole images in a virtual machine,
+  damaged on purpose, and with a virtual keyboard, **not on a device**. An image made with the initramfs of a
+  device (`fetch-parts.sh`; all those before v0.6) stops in the same way, but sees no key: there the way out is to read
+  the partition over EDL (`edl r system system.img`), repair the second partition inside that file on a Linux computer
+  (`losetup -P --show -f system.img`, then `e2fsck -fy` on its `p2`) and write it back (not tried).
 - lk2nd supports a **single entry** in `extlinux.conf`.
 - **Volume Up at power-on is not a rescue path**: with a rescue boot image written to the `recovery` partition,
   holding Volume Up at power-on did not boot it (tried once on one device, 2026-11-11: black screen, no Linux; cause
@@ -119,7 +154,7 @@
   wall (a smart plug with 1 W resolution reads 0 W, against ~1 W idle with the screen on), Wi-Fi off. **Vol+ and Vol−
   wake it** within a second or two, and so does an RTC alarm (`rtcwake -m freeze -s <seconds>`); Wi-Fi reconnects by
   itself a few seconds later. Tested on 2026-11-04. Logged at suspend, harmless: ath10k `failed to install key ...
-  -110` while leaving the access point.
+  -110` while leaving the access point. A program that uses the camera should close it first ([below](#camera)).
 - **`poweroff` turns the device back on** about 25 s later while the power supply is plugged in: there is no battery
   and no power button, so the PMIC takes the supply itself as a power-on event (CBLPWR_N). For "off" in daily use,
   suspend it instead (above): a volume key brings it back. To switch it off for unplugging, run `systemctl halt`
@@ -137,16 +172,25 @@
 
 ## GPU and web layer
 
-- **freedreno looped forever on multisampled render targets with a depth buffer** (Adreno 5xx, GMEM tiling).
-  **Fixed in `mesa-freedreno` 26.3.0-2 (v0.5)** by [image/mesa-patches/0001](../image/mesa-patches/0001-freedreno-count-depth-stencil-MSAA-once-in-GMEM-sizing.patch).
-  `gmem_key_init()` counted the depth/stencil buffer's MSAA samples twice (`layout.cpp` already includes them), so
-  with 4x MSAA even the smallest bin did not fit in GMEM and `calc_nbins()` kept adding bins forever: the thread spun
-  at 100 %, the page hung. Seen with WebKit's GPU 2D canvas, WebGL and, with WPE 2.54, some ordinary Home Assistant
-  dashboards; in every Mesa up to 26.3.2 and in Mesa's main branch (checked 2026-12-09). Root cause found by lzl51230
-  ([rickx/ubuntu-thinksmart#5](https://github.com/rickx/ubuntu-thinksmart/pull/5)). On the device, a 1280x800 FBO
-  with 4x MSAA and Z24S8: 60 frames in 0.5 s with the patch, a hang without. **From v0.5 on, drop
-  `FD_MESA_DEBUG=sysmem`** wherever you set it. On older images (`26.3.0-1` and earlier) it is still the workaround
-  (render straight to memory, no tiling), **in the browser's environment only**, never system-wide.
+- **freedreno looped forever on buffers too big for the GPU's own memory** (Adreno 5xx, GMEM tiling; 136 KB on the
+  Adreno 506). The GPU draws a picture in bins that fit there; when not even the smallest bin did, `calc_nbins()` kept
+  adding bins forever: the thread spun at 100 %, the page hung. In every Mesa up to 26.3.3 and in Mesa's main branch
+  (checked 2026-12-25). **Fixed in `mesa-freedreno`** by two patches of ours:
+  - [0001](../image/mesa-patches/0001-freedreno-count-depth-stencil-MSAA-once-in-GMEM-sizing.patch), from 26.3.0-2
+    (v0.5): `gmem_key_init()` counted the depth/stencil buffer's MSAA samples twice (`layout.cpp` already includes
+    them), so a page with 4x MSAA and depth was always too big. Seen with WebKit's GPU 2D canvas, WebGL and, with WPE
+    2.54, some ordinary Home Assistant dashboards. Root cause found by lzl51230
+    ([rickx/ubuntu-thinksmart#5](https://github.com/rickx/ubuntu-thinksmart/pull/5)). On the device, a 1280x800 FBO
+    with 4x MSAA and Z24S8: 60 frames in 0.5 s with the patch, a hang without.
+  - [0002](../image/mesa-patches/0002-freedreno-render-to-memory-when-no-bin-fits-in-GMEM.patch), from 26.3.3-2
+    (v0.6): what really is too big is drawn straight to memory, without bins. With 4x MSAA and depth that is four
+    RGBA8 colour buffers, two RGBA16F or one RGBA32F, as a WebGL 2 page with several render targets may ask for. Checked
+    with Mesa's simulated GPU (the commands, not the picture), **not on a device**.
+
+  **From 26.3.3-2 on, drop `FD_MESA_DEBUG=sysmem`** (everything straight to memory) wherever you set it. With older
+  packages it is still the workaround: up to 26.3.0-1 for any page, with 26.3.0-2 and 26.3.3-1 for WebGL pages with
+  several or heavy colour buffers. It is also worth a try on a page that hangs the GPU itself (a heavy WebGL page did,
+  once, with 26.3.0-2; the kernel recovered it). **In the browser's environment only**, never system-wide.
 - **Debian's Mesa replaces ours if a package asks for it**: `mesa-freedreno` provides `libgbm1` and `libegl-mesa0`
   and conflicts with Debian's Mesa, so apt never installs both; but a package that needs Debian's exact versions
   (`libgbm-dev`, pulled by many `-dev` packages) makes apt propose removing `mesa-freedreno` and installing Debian's
@@ -207,9 +251,13 @@ is backed up on the device. Cold boot verification remains pending.
 ## Sensors
 
 - Proximity is short-range: behind the cover glass it reads ~35 at rest, ~60-100 for a hand at 30 cm, ~100-170 at
-  10 cm and over 1500 at 2-3 cm (with the settings `thinksmart-light.service` applies, see
-  [driver/vcnl4000](../driver/vcnl4000/README.md)). Reliable for "a hand in front of the screen", not for "someone in
-  the room". With the driver's own defaults it reads 0.
+  10 cm and over 1500 at 2-3 cm, with [settings to ask for](../driver/vcnl4000/README.md#proximity). Reliable for "a
+  hand in front of the screen", not for "someone in the room". With the settings at boot, or the driver's own, it
+  reads 0.
+- Reading the light also lights the infrared LED of the proximity part, until two seconds after the last reading. The
+  driver's 8 pulses per measurement may be too much for it, so `thinksmart-light.service` sets one
+  ([more](../driver/vcnl4000/README.md#the-infrared-led)).
+- The first light reading after a pause of two seconds is usually 0: read twice.
 
 ## Touch desktop
 
@@ -230,6 +278,9 @@ is backed up on the device. Cold boot verification remains pending.
 - The camera does not change boot time: about 14 s with it as without it (13.1 s on the first boot of a written
   `CAMERA=1` image). The one slow boot seen after the first camera session points to the CPU clock, not to the
   camera: see [Boot](#boot).
+- From v0.6 `CAMERA=1` installs **libcamera 0.8.0** (trixie-backports moved on from 0.7.1, which is what every
+  camera result in these documents was measured with): the image builds and its checks pass, but 0.8 has **not been
+  tried with this sensor yet**.
 - No sensor tuning: libcamera 0.7.1 falls back to `uncalibrated.yaml` and warns about missing sensor properties and
   helper; colours are acceptable (neutral on a white-ish scene), not calibrated.
 - The GPU debayer leaves a one-pixel border in the wrong colour (first row, first and last column): crop it if it
@@ -237,8 +288,13 @@ is backed up on the device. Cold boot verification remains pending.
 - The sensor's flips change the Bayer order and keep the value the last program set (libcamera sets both): a raw
   capture sets them first ([driver/s5kc505a](../driver/s5kc505a/README.md#capturing-a-raw-frame)). They cannot change
   while streaming. trixie's own libcamera 0.4 does not follow the changing Bayer order (expected to fail at stream
-  start with this driver, from its code, not tried): use 0.7 from trixie-backports, as `CAMERA=1` does.
+  start with this driver, from its code, not tried): use the one from trixie-backports, as `CAMERA=1` does (0.8 since v0.6: frames at 1280x960 on one device, the
+  picture not looked at; 0.7 before).
 - With libcamera 0.7.1, `multifilesink` wrote no file (no error, not investigated); `filesink` works.
+- **Close the camera before suspending**, and open it again afterwards. Nothing stops the sensor of a camera in use: it
+  stays on while the device sleeps, and after the wake-up the frames probably do not come back, with no error, until
+  the program closes the camera and opens it again (from the kernel's code and a simulated sensor, not tried on a
+  device).
 - The lens cover does not cut the sensor's power: software reads the switch before capturing
   ([lens cover](../driver/s5kc505a/README.md#lens-cover)).
 

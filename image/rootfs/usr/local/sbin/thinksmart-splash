@@ -1,0 +1,115 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# The boot picture: the one the first bootloader shows before anything else starts (the Lenovo logo, from the
+# factory). It lives in the `splash` partition, 4096 bytes in: a 512-byte block that starts with SPLASH!! and holds
+# width, height, type and length, then the packed pixels (image/tools/make-splash.py describes the format and makes
+# the file from a picture). Nothing in the boot depends on it: the bootloader only draws it.
+#   thinksmart-splash status                 what is in the partition now, and whether a copy of the original exists
+#   thinksmart-splash backup                 copy the whole partition to /var/lib/thinksmart/splash-original.img
+#   thinksmart-splash write FILE             write a picture (a file from make-splash.py); backs up first, checks
+#   thinksmart-splash write debian           the neutral picture that comes with the image (Debian swirl, project name)
+#   thinksmart-splash restore                put the copy of the original back
+# It never runs by itself: the image leaves the partition alone. Run it as root.
+# Test without the device: SPLASH_PART=<file> stands for the partition, SPLASH_KEEP=<file> for the copy.
+set -eu
+PART=${SPLASH_PART:-/dev/disk/by-partlabel/splash}
+KEEP=${SPLASH_KEEP:-/var/lib/thinksmart/splash-original.img}
+SHARE=${SPLASH_SHARE:-/usr/local/share/thinksmart-splash}
+OFFSET=4096
+WIDTH=800
+HEIGHT=1280
+
+die() { echo "thinksmart-splash: $*" >&2; exit 1; }
+
+size_of() {
+    if [ -b "$1" ]; then blockdev --getsize64 "$1"; else wc -c < "$1" | tr -d ' '; fi
+}
+
+# header FILE SKIP: prints "width height type blocks" of the header SKIP bytes in, or nothing without SPLASH!!
+header() {
+    [ "$(dd if="$1" bs=1 skip="$2" count=8 2>/dev/null)" = 'SPLASH!!' ] || return 0
+    dd if="$1" bs=1 skip=$(($2 + 8)) count=16 2>/dev/null | od -An -tu4 | tr -s ' \n' ' ' | sed 's/^ //; s/ $//'
+}
+
+# payload_bytes "width height type blocks": the length of header and pixels together
+payload_bytes() {
+    # shellcheck disable=SC2086  # four numbers, split on purpose
+    set -- $1
+    echo $((512 + $4 * 512))
+}
+
+check_part() {
+    [ -e "$PART" ] || die "no splash partition ($PART)"
+    [ -w "$PART" ] || die "cannot write $PART (run as root)"
+}
+
+cmd_status() {
+    [ -e "$PART" ] || die "no splash partition ($PART)"
+    h=$(header "$PART" $OFFSET)
+    if [ -n "$h" ]; then
+        # shellcheck disable=SC2086
+        set -- $h
+        echo "partition: $(size_of "$PART") bytes, picture $1x$2, type $3, $(payload_bytes "$h") bytes"
+    else
+        echo "partition: $(size_of "$PART") bytes, no picture (no SPLASH!! header at $OFFSET)"
+    fi
+    if [ -s "$KEEP" ]; then
+        if cmp -s "$KEEP" "$PART"; then echo "copy of the original: $KEEP (the partition is unchanged)"
+        else echo "copy of the original: $KEEP (the partition differs: thinksmart-splash restore puts it back)"; fi
+    else
+        echo "copy of the original: none yet"
+    fi
+}
+
+cmd_backup() {
+    check_part
+    if [ -s "$KEEP" ]; then echo "already there: $KEEP"; return 0; fi
+    [ -n "$(header "$PART" $OFFSET)" ] || die "the partition holds no picture: not keeping it as the original"
+    mkdir -p "$(dirname "$KEEP")"
+    dd if="$PART" of="$KEEP.tmp" bs=1M 2>/dev/null
+    cmp -s "$KEEP.tmp" "$PART" || { rm -f "$KEEP.tmp"; die "the copy differs from the partition"; }
+    chmod 400 "$KEEP.tmp"
+    mv "$KEEP.tmp" "$KEEP"
+    sync
+    echo "original kept in $KEEP ($(size_of "$KEEP") bytes)"
+}
+
+cmd_write() {
+    f=$1
+    [ -f "$f" ] || f=$SHARE/$1.splash
+    [ -f "$f" ] || die "no such file: $1"
+    check_part
+    h=$(header "$f" 0)
+    [ -n "$h" ] || die "$f is not a boot picture (make one with image/tools/make-splash.py)"
+    # shellcheck disable=SC2086
+    set -- $h
+    if [ "$1" != $WIDTH ] || [ "$2" != $HEIGHT ]; then die "the picture is $1x$2, the panel is ${WIDTH}x$HEIGHT"; fi
+    [ "$3" = 1 ] || die "type $3: only the packed type (1) is written"
+    len=$(payload_bytes "$h")
+    [ "$(size_of "$f")" = "$len" ] || die "$f is $(size_of "$f") bytes, its header says $len"
+    [ $((OFFSET + len)) -le "$(size_of "$PART")" ] || die "the picture does not fit in the partition"
+    cmd_backup
+    dd if="$f" of="$PART" bs=$OFFSET seek=1 conv=notrunc,fsync 2>/dev/null
+    dd if="$PART" bs=$OFFSET skip=1 2>/dev/null | head -c "$len" | cmp -s - "$f" \
+        || die "the partition does not read back as written: thinksmart-splash restore puts the original back"
+    echo "written: $f ($len bytes). It shows at the next start."
+}
+
+cmd_restore() {
+    check_part
+    [ -s "$KEEP" ] || die "no copy of the original ($KEEP)"
+    [ "$(size_of "$KEEP")" = "$(size_of "$PART")" ] || die "$KEEP is not the size of the partition"
+    [ -n "$(header "$KEEP" $OFFSET)" ] || die "$KEEP holds no picture"
+    dd if="$KEEP" of="$PART" bs=1M conv=notrunc,fsync 2>/dev/null
+    cmp -s "$KEEP" "$PART" || die "the partition does not read back as the copy"
+    echo "original restored from $KEEP"
+}
+
+case ${1:-} in
+    status) cmd_status ;;
+    backup) cmd_backup ;;
+    write) [ $# = 2 ] || die "usage: thinksmart-splash write FILE|debian"; cmd_write "$2" ;;
+    restore) cmd_restore ;;
+    *) sed -n '8,13s/^# //p' "$0" >&2; exit 2 ;;
+esac

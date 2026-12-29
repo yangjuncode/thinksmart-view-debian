@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# The status on the screen follows the Wi-Fi connection (thinksmart-console.service).
+case "$2" in
+    up|down|dhcp4-change|hostname) [ -s /run/thinksmart-console.pid ] && pkill -USR1 -F /run/thinksmart-console.pid ;;
+esac
+exit 0

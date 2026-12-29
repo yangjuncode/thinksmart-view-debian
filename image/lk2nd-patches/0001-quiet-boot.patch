@@ -1,0 +1,37 @@
+SPDX-License-Identifier: BSD-3-Clause
+
+lk2nd writes the board name and its version at the bottom of the screen on every boot,
+over the picture the first bootloader drew. Built with LK2ND_QUIET_BOOT=1 it leaves the
+screen alone; the menu (Volume Down held at power-on) is unchanged.
+
+diff --git a/lk2nd/device/menu/menu.c b/lk2nd/device/menu/menu.c
+index 28ab377..ccd308b 100644
+--- a/lk2nd/device/menu/menu.c
++++ b/lk2nd/device/menu/menu.c
+@@ -297,9 +297,14 @@ void display_default_image_on_screen(void)
+ 	incr = FONT_HEIGHT * scale_factor;
+ 	y = fb->height - 3 * incr;
+ 
++#ifdef LK2ND_QUIET_BOOT
++	/* Leave the boot picture as the previous bootloader drew it. */
++	(void)fb; (void)y; (void)incr;
++#else
+ 	fbcon_clear_msg(y / FONT_HEIGHT, y / FONT_HEIGHT + 3 * scale_factor);
+ 
+ 	fbcon_puts_ln(WHITE, y, incr, true, xstr(BOARD));
+ 	fbcon_puts_ln(SILVER, y, incr, true, LK2ND_VERSION);
+ 	fbcon_flush();
++#endif
+ }
+diff --git a/lk2nd/device/menu/rules.mk b/lk2nd/device/menu/rules.mk
+index 02cf28a..e216615 100644
+--- a/lk2nd/device/menu/rules.mk
++++ b/lk2nd/device/menu/rules.mk
+@@ -7,3 +7,7 @@ endif
+ 
+ OBJS += \
+ 	$(LOCAL_DIR)/menu.o
++
++ifeq ($(LK2ND_QUIET_BOOT),1)
++DEFINES += LK2ND_QUIET_BOOT=1
++endif

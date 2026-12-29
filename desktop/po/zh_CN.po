@@ -161,23 +161,25 @@ msgstr "音量减"
 msgid "Both together"
 msgstr "同时按下"
 
-#: src/thinksmart-settings.c:375
-msgid "USB connected. Server running at http://172.16.42.1:8080."
-msgstr "USB 已连接。服务器正在 http://172.16.42.1:8080 运行。"
+#: src/thinksmart-settings.c:1003
+msgid "Setup server running. Open one of these addresses:"
+msgstr "配置服务器运行中。请打开以下地址之一："
 
-#: src/thinksmart-settings.c:377
+#: src/thinksmart-settings.c:1004
+msgid "Setup server running (no address yet)."
+msgstr "配置服务器运行中（暂无地址）。"
+
+#: src/thinksmart-settings.c:1007
 msgid "USB connected. Server stopped."
 msgstr "USB 已连接。服务器已停止。"
 
-#: src/thinksmart-settings.c:379
-msgid "No USB host connected."
-msgstr "未连接 USB 主机。"
+#: src/thinksmart-settings.c:1009
+msgid "No USB host connected. The server can still be started for Wi-Fi or LAN access."
+msgstr "未连接 USB 主机。仍可启动服务器，通过 Wi-Fi 或局域网访问。"
 
-#: src/thinksmart-settings.c:410
-msgid ""
-"USB setup server started. Open http://172.16.42.1:8080 on the connected "
-"computer."
-msgstr "USB 配置服务器已启动。请在已连接的电脑上打开 http://172.16.42.1:8080。"
+#: src/thinksmart-settings.c:1076
+msgid "USB setup server started. Its addresses are listed above."
+msgstr "USB 配置服务器已启动。地址见上方列表。"
 
 #: src/thinksmart-settings.c:411
 msgid "USB setup server stopped."
@@ -209,11 +211,11 @@ msgstr "USB 配置"
 
 #: src/thinksmart-settings.c:484
 msgid ""
-"Start a small HTTP server only on the direct USB link. Open http://"
-"172.16.42.1:8080 from the connected computer to configure Wi-Fi, the root "
-"password and ssh public keys. Initial setup needs no password; after "
-"completion the root password is required."
-msgstr "仅在直连 USB 网络上启动一个小型 HTTP 服务器。在已连接的电脑上打开 http://172.16.42.1:8080 配置 Wi-Fi、root 密码和 ssh 公钥。首次初始化不需要密码；完成后需要 root 密码。"
+"Start a small HTTP server on every interface: the direct USB link, Wi-Fi "
+"and the LAN. Open one of the addresses shown above from a computer or phone "
+"to configure Wi-Fi, the root password and ssh public keys. Initial setup "
+"needs no password; after completion the root password is required."
+msgstr "在所有接口上启动一个小型 HTTP 服务器：直连 USB 链路、Wi-Fi 和局域网。请用电脑或手机打开上方显示的地址之一，配置 Wi-Fi、root 密码和 ssh 公钥。首次初始化不需要密码；完成后需要 root 密码。"
 
 #: src/thinksmart-settings.c:495
 msgid "Start USB setup server"

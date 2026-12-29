@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# The screen when nothing else shows a picture (docs/wifi-setup.md, "When nothing else is on the screen"): the
+# network, the address and the ssh line. A login waits under them for the keyboard of an application (uinput). In place
+# of getty@tty1: the kernel's console cannot be turned (no CONFIG_FRAMEBUFFER_CONSOLE_ROTATION), fbterm draws its own
+# letters turned as the device stands (CONSOLE_ROTATE in /etc/default/thinksmart-setup, as the setup).
+[Unit]
+Description=Status and login on the screen
+After=systemd-user-sessions.service thinksmart-clear-console.service thinksmart-setup-boot.service
+Conflicts=getty@tty1.service
+ConditionPathExists=/dev/tty1
+# every session that ends is one more start: with systemd's own limit a few in a row left an empty screen until a reboot
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=-/etc/default/thinksmart-setup
+# /dev/fb0 comes with the display's driver, sometimes well after this unit's turn. thinksmart-console-back puts the
+# status back on the screen when an application stops: it gets the number of this process, which becomes fbterm
+ExecStart=/bin/sh -c 'until [ -e /dev/fb0 ]; do sleep 1; done; \
+    /usr/local/sbin/thinksmart-console-back $$$$ & \
+    exec /usr/bin/fbterm -r "$${CONSOLE_ROTATE:-3}" -n "DejaVu Sans Mono" -s 17 -- /usr/local/sbin/thinksmart-console'
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+# not "yes": that puts the terminal in text mode at every start, and the kernel then gives it the screen even while an
+# application shows its own picture
+TTYReset=no
+TTYVHangup=yes
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

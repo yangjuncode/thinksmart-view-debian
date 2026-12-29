@@ -2,7 +2,7 @@ From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
 Subject: [PATCH] ASoC: qcom: q6asm-dai: play a free-running ring like a DMA buffer
 
 Not upstream: carried by thinksmart-view-debian (driver/q6asm), on top of
-0001-0003.
+0001 and 0002.
 
 q6asm_dai_ack() hands the DSP one period buffer for every whole period
 appl_ptr moved past queue_ptr. Users that run the ring as a DMA buffer,

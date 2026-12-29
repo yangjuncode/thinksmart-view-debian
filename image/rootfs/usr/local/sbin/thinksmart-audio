@@ -10,6 +10,8 @@
 # "Master" of the speaker pcm (/etc/asound.conf) stays at 100% (0 dB). With an old module without hardware volume
 # (no volume_mode parameter, see driver/tas5782m/README.md), or VOLUME_CONTROL=softvol, the amplifier stays at 85
 # and the percent goes on the softvol (-40...0 dB).
+# A step that fails does not stop the others, so what can work does; "audio ready" is said only when the speaker, the
+# microphones and the volume are really set, otherwise "audio NOT ready" and the unit is failed.
 VOLUME_CONTROL="${VOLUME_CONTROL:-amplifier}"
 VOICE_AEC="${VOICE_AEC:-0}"
 READY=/run/thinksmart/audio-ready
@@ -17,11 +19,22 @@ if [ "$VOICE_AEC" = 1 ]; then
     rm -f "$READY"
 fi
 VOLUME_FILE=/var/lib/thinksmart/volume
-VOLUME="${VOLUME:-40}"
+
+# the percent somebody wrote (50, 50%, 08) as a number the shell can count with; nothing when it is not one up to 100
+percent() {
+    p=${1%%[!0-9]*}
+    while [ "${#p}" -gt 1 ] && [ "${p#0}" != "$p" ]; do p=${p#0}; done
+    case $p in ?|??|100) echo "$p" ;; esac
+}
+
+v=$(percent "${VOLUME:-40}")
+[ -n "$v" ] || echo "VOLUME=$VOLUME is not a percent, using 40" >&2
+VOLUME=${v:-40}
 source="VOLUME"
 if [ -r "$VOLUME_FILE" ]; then
-    v=$(tr -dc 0-9 < "$VOLUME_FILE")
-    if [ -n "$v" ] && [ "$v" -le 100 ]; then
+    read -r v _ < "$VOLUME_FILE"
+    v=$(percent "$v")
+    if [ -n "$v" ]; then
         VOLUME=$v
         source=$VOLUME_FILE
     else
@@ -74,13 +87,15 @@ until amixer -c "$CARD" cget name='TX1 Digital Volume' > /dev/null 2>&1 &&
     [ $i -le 30 ] || { echo "mixer controls not there after 3 s, going on" >&2; break; }
     sleep 0.1
 done
+failed=
 # UCM boot sequence (gain of the digital microphones), then verb and devices
 if [ "$VOICE_AEC" = 1 ]; then
     alsaucm -c "hw:$CARD" set _boot '' || { echo "alsaucm _boot failed" >&2; exit 1; }
     alsaucm -c "hw:$CARD" set _verb HiFi set _enadev Speaker set _enadev Microphone || { echo "alsaucm failed" >&2; exit 1; }
 else
     alsaucm -c "hw:$CARD" set _boot '' || echo "alsaucm _boot failed" >&2
-    alsaucm -c "hw:$CARD" set _verb HiFi set _enadev Speaker set _enadev Microphone || echo "alsaucm failed" >&2
+    alsaucm -c "hw:$CARD" set _verb HiFi set _enadev Speaker set _enadev Microphone ||
+        { echo "alsaucm failed" >&2; failed=1; }
 fi
 # same as the BootSequence of conf.d/cd-18781y, in case _boot did not apply it
 amixer -q -c "$CARD" cset name='TX1 Digital Volume' 115 || true
@@ -108,10 +123,18 @@ if [ "$VOICE_AEC" = 1 ]; then
     : > "$READY"
     echo "audio ready (module $module, volume $VOLUME% from $source on $VOLUME_CONTROL: amplifier $amp, VOICE_AEC=1)"
 else
-    amixer -q -c "$CARD" sset 'Speaker Amp Master' "$amp" || echo "amplifier level not set" >&2
+    amixer -q -c "$CARD" sset 'Speaker Amp Master' "$amp" || { echo "amplifier level not set" >&2; failed=1; }
     # the softvol control appears when the pcm is first opened: opened with nothing to play, the stream does not start
     # (the amplifier stays off, no noise)
     aplay -q -D speaker -r 22050 -c 1 -f S16_LE -t raw /dev/null || echo "pcm speaker not opened (missing /etc/asound.conf?)" >&2
-    amixer -q -c "$CARD" cset name='Master Playback Volume' "$soft" || echo "softvol not set" >&2
-    echo "audio ready (module $module, volume $VOLUME% from $source on $VOLUME_CONTROL: amplifier $amp, softvol $soft)"
+    amixer -q -c "$CARD" cset name='Master Playback Volume' "$soft" || {
+        echo "softvol not set" >&2
+        [ "$VOLUME_CONTROL" != softvol ] || failed=1    # with the amplifier's own volume the sound is there anyway
+    }
+    result="(module $module, volume $VOLUME% from $source on $VOLUME_CONTROL: amplifier $amp, softvol $soft)"
+    if [ -n "$failed" ]; then
+        echo "audio NOT ready $result" >&2
+        exit 1
+    fi
+    echo "audio ready $result"
 fi

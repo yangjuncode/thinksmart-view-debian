@@ -1,0 +1,11 @@
+{
+  "name": "home-companion",
+  "description": "Alfred, a voice assistant and smart display for Home Assistant.",
+  "icon": "home-companion.jpg",
+  "url": "https://github.com/m0s4ik/home-companion",
+  "repo": "m0s4ik/home-companion",
+  "asset": "home-companion-*-arm64.tar.gz",
+  "sums": "SHA256SUMS",
+  "run": ["./install.sh", "--yes"],
+  "installed": "/opt/home-companion/VERSION"
+}

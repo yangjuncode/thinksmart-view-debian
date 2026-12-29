@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
 # /etc/default/thinksmart-audio: read by thinksmart-audio.service at boot.
-# Speaker volume in percent (0% = mute, 5% = -38 dB, 100% = 0 dB, 2.5% = 1 dB); used only while
-# /var/lib/thinksmart/volume does not exist (applications may write the current volume there to keep it across
+# Speaker volume in percent, a whole number (0% = mute, 5% = -38 dB, 100% = 0 dB; 5% more is 2 dB more); used only
+# while /var/lib/thinksmart/volume does not exist (applications may write the current volume there to keep it across
 # reboots). Set it now with: amixer -c 0 sset 'Speaker Amp Master' $((45 + 4 * percent / 10))
 VOLUME=40
 # Where the volume goes: amplifier ('Speaker Amp Master', default) or softvol (the "Master" control of

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Settings of thinksmart-setup.service (setup from a web page, docs/wifi-setup.md).
+
+# Instructions on the screen (network, QR code, address, code):
+#   auto  on a free text console, only if no application shows its own picture (an application reads
+#         /run/thinksmart-setup/state.json and shows them itself)
+#   off   never (an application shows them)
+#   force always, even over an application's picture
+CONSOLE=auto
+# virtual terminal for it (logind starts login prompts on 1-6 when they are shown)
+CONSOLE_VT=8
+# turn the picture for the stand: 3 = 90 degrees counter-clockwise (the panel is 800x1280 portrait, the device
+# stands in landscape), 1 = clockwise; anything else: plain text, not turned
+CONSOLE_ROTATE=3
+# with a saved Wi-Fi network and a login: the setup closes after this many minutes without changes
+FALLBACK_MINUTES=15
+# with a saved Wi-Fi network: start the setup by itself after this many minutes without any network (the router was
+# replaced, the password changed); the setup closes as soon as the saved network is back, if nobody has opened the page. 0 = never
+OFFLINE_MINUTES=10
+# applications of /etc/thinksmart-setup/apps.d whose box on the page starts ticked (ids, space separated) when the system
+# is being installed: no saved network, or no login. The person can still untick them. Empty: none
+APPS_TICKED="home-companion"

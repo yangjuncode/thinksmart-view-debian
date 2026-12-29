@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+#
+# The postmarketOS initramfs writes a few lines to the console ("NOTE: Skipping framebuffer ...") before a
+# display driver exists. The virtual terminal keeps them, and they show for a second or two when the driver
+# loads, before the login prompt. This clears the terminal before udev loads the display driver, so the
+# first thing on the screen is the login prompt (docs/boot.md).
+[Unit]
+Description=Clear the console before the display starts
+DefaultDependencies=no
+Before=systemd-udev-trigger.service
+ConditionPathExists=/dev/tty1
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "printf '\\033[2J\\033[H' > /dev/tty1"
+
+[Install]
+WantedBy=sysinit.target

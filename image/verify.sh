@@ -6,24 +6,31 @@
 # Opens the image read-only through loop devices and checks: size, MBR, p1 features (lk2nd), UUIDs in extlinux.conf
 # and fstab, deviceinfo_no_framebuffer=true on the kernel command line (no 10 s wait for fb0 in the initramfs), the
 # TAS5782M module in modules.dep, the q6asm modules (the kernel package's, or both rebuilt from driver/q6asm),
-# the optional msm8916-wcd-digital codec/DTB pair with the DMIC clock fix, firmware, UCM, enabled services, users
-# and keys, Wi-Fi profile, Python and the ALSA configuration (through qemu);
-# the boot report; the reduced Mesa (package, libglvnd vendor, no Debian Mesa or LLVM; EGL and GBM loaded through
-# qemu); the web layer and the AirPlay runtime, on or off. Front camera
+# the optional msm8916-wcd-digital codec/DTB pair with the DMIC clock fix, every module built from driver/ made
+# for this kernel, firmware, UCM, enabled services, users and keys, Wi-Fi profile, Python and the ALSA
+# configuration (through qemu); the boot report; the reduced Mesa (package, libglvnd vendor, no Debian Mesa
+# or LLVM; EGL and GBM loaded through qemu); the web layer and the AirPlay runtime, on or off. Front camera
 # (CAMERA=1, found from extlinux.conf, the module or the camera DTB): `fdt` instead of `fdtdir`, `cma=` on the command
-# line, the DTBs, the module, libcamera 0.7 from trixie-backports with its software ISP and libcamerasrc (loaded through
+# line, the DTBs, the module, libcamera 0.8 from trixie-backports with its software ISP and libcamerasrc (loaded through
 # qemu, libcamera linked to libglvnd's EGL and GLES for the GPU debayer), the trixie-backports source, the dma_heap udev
 # rule, no Debian Mesa pulled by them. DESKTOP=1: labwc/rofi/waybar/foot/wayvnc, the two C daemons,
 # the GTK settings program, their services and configuration, and no Debian Mesa pulled by them.
-# Headless boot: dmsetup and the device-mapper udev rules, /boot nofail (fstab generator of the image), and a test
-# device-mapper on p1 (read-only, removed at the end) run through `udevadm test` with the rules of the image and an
-# empty udev database, as after switch_root from the postmarketOS initramfs.
+# Wi-Fi setup: its files, thinksmart-setup-boot enabled, the empty nftables chain
+# "setup", qrencode and dnsmasq-base, the Python syntax and an example screen rendered through qemu, and whether it
+# starts at boot (only without a Wi-Fi profile).
+# Headless boot: dmsetup and the device-mapper udev rules, /boot nofail (fstab generator of the image), and p1 opened in
+# the two ways of the postmarketOS initramfs (partition of a loop device, device-mapper; read-only, removed at the end)
+# and run through `udevadm test` with the rules of the image and an empty udev database (3.7.2 leaves its own behind).
+# Generic image (GENERIC=1, "image: generic" in /etc/thinksmart-version): no secrets or identities inside (no Wi-Fi
+# profile or PSK, no authorized_keys, root locked, no ssh host keys, an empty machine-id, no private key or PSK
+# anywhere in /etc, /root or /var), and the first-boot units that make them on the device.
 # Prints no secrets (of the Wi-Fi profile it only checks that a PSK is present).
 set -u
 # Tools of the build machine (build.sh installs the packages): without them the checks below would fail one by one
 # for the wrong reason, so stop first.
 missing=
-for t in sfdisk:fdisk tune2fs:e2fsprogs e2fsck:e2fsprogs dmsetup:dmsetup udevadm:udev systemctl:systemd nft:nftables; do
+for t in sfdisk:fdisk tune2fs:e2fsprogs e2fsck:e2fsprogs dmsetup:dmsetup udevadm:udev systemctl:systemd nft:nftables \
+         zstd:zstd cpio:cpio; do
     command -v "${t%%:*}" >/dev/null 2>&1 || missing="$missing ${t%%:*} (package ${t#*:})"
 done
 [ -z "$missing" ] || { echo "verify.sh: missing on the build machine:$missing" >&2; exit 2; }
@@ -37,14 +44,15 @@ esac
 IMG=$1
 SECTORS=${2:-14280671}
 KVER=7.1.3-msm8953
-SUMS=$(cd "$(dirname "$0")/.." && pwd)/driver/s5kc505a/dtb.sha256
-DMIC_SUMS=$(cd "$(dirname "$0")/.." && pwd)/driver/msm8916-wcd-digital/dtb.sha256
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+SUMS=$REPO/driver/s5kc505a/dtb.sha256
+DMIC_SUMS=$REPO/driver/msm8916-wcd-digital/dtb.sha256
 V=$(mktemp -d /tmp/verify-image.XXXXXX)
 ERR=0
 LOOP1=
 LOOP2=
-DMN=verify-image-p1-${V##*.}
-LOOP_DM=
+DMN=verify-image-p1
+LOOP_T=
 
 ok() { echo "  ok    $*"; }
 no() { echo "  FAIL  $*"; ERR=$((ERR + 1)); }
@@ -52,8 +60,7 @@ check() { local d=$1; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else no "$d"
 cleanup() {
     for d in $(awk '{print $2}' /proc/mounts | grep -E "^$V(/|$)" | sort -r); do umount -l "$d" 2>/dev/null || true; done
     dmsetup remove "$DMN" 2>/dev/null || true
-    [ -n "$LOOP_DM" ] && losetup -d "$LOOP_DM" 2>/dev/null || true
-    for l in "$LOOP1" "$LOOP2"; do [ -n "$l" ] && losetup -d "$l" 2>/dev/null || true; done
+    for l in "$LOOP_T" "$LOOP1" "$LOOP2"; do [ -n "$l" ] && losetup -d "$l" 2>/dev/null || true; done
     rmdir "$V" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -65,6 +72,20 @@ loop_attach() {  # loop_attach IMG START SIZE [losetup options]: one partition (
     dev=$(losetup -f | awk '{print $1}')
     [ -b "$dev" ] || mknod -m 0660 "$dev" b 7 "${dev#/dev/loop}"
     losetup "$@" -o $((start * 512)) --sizelimit $((size * 512)) "$dev" "$img" && echo "$dev"
+}
+for_this_kernel() {  # for_this_kernel MODULE NAME: the kernel of the image refuses a module built for another one
+    local vm
+    vm=$(grep -ao 'vermagic=[^[:cntrl:]]*' "$1" 2>/dev/null)
+    [ "$vm" = "vermagic=$KVER SMP preempt mod_unload aarch64" ] && ok "$2: $vm" \
+        || no "$2: vermagic '${vm#vermagic=}', expected $KVER"
+}
+nft_check() {  # nft_check FILE: with the applications' rules of the image, not with this machine's /etc/nftables.d
+    sed "s|\"/etc/nftables.d/|\"$V/etc/nftables.d/|" "$1" | nft -c -f - 2>&1
+}
+initrd() {  # initrd FILE: a file of the initramfs, a cpio in gzip or zstd
+    local unpack=gzip
+    [ "$(od -An -N4 -tx1 "$V/boot/initramfs" | tr -d ' ')" != 28b52ffd ] || unpack=zstd
+    $unpack -dcq "$V/boot/initramfs" 2>/dev/null | cpio -i --quiet --to-stdout "$1" 2>/dev/null
 }
 inside() { chroot "$V" /usr/bin/env -i PATH=/usr/sbin:/usr/bin HOME=/tmp LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 "$@"; }
 enabled() { systemctl --root="$V" is-enabled "$1" 2>/dev/null; }
@@ -156,44 +177,59 @@ fi
 check "/sbin/init -> systemd" test "$(readlink -f "$V/sbin/init" | sed "s|^$V||")" = /usr/lib/systemd/systemd
 check "/etc/os-release (required by the initramfs)" test -e "$V/usr/lib/os-release" -a -L "$V/etc/os-release"
 
-echo "-- device-mapper of /boot as created by the initramfs (kpartx), coldplug without udev database"
-# on a separate loop with only the bytes of p1: the image loop has its partitions mounted
-LOOP_DM=$(loop_attach "$IMG" 2048 497664 -r)
-if dmsetup create --readonly "$DMN" --table "0 497664 linear $LOOP_DM 0"; then
+echo "-- /boot as the initramfs leaves it, coldplug without udev database"
+# udevadm test in a mount namespace: rules of the image, empty /run/udev (database and runtime rules; in a
+# container without udev /run/udev does not exist yet)
+test_add() {  # test_add DEVICE RULES
+    unshare -m sh -c 'mkdir -p /run/udev && mount -t tmpfs tmpfs /run/udev \
+        && mount --bind "$1/usr/lib/udev/rules.d" /usr/lib/udev/rules.d && mount --bind "$2" /etc/udev/rules.d \
+        && udevadm test --action=add "/sys/class/block/$3"' sh "$V" "$2" "$1" 2>/dev/null | sed 's/^ *//'
+}
+NODE=
+test_boot() {  # test_boot DEVICE HOW: p1 opened as the initramfs does. Will systemd find /boot there?
+    local out
     udevadm settle 2>/dev/null || true
-    D=$(dmsetup info --noheadings -c -o blkdevname "$DMN")
-    # in a container nothing creates /dev/dm-N, and udev's blkid needs it: make the node for the test
-    DM_NODE=
-    if [ ! -b "/dev/$D" ]; then
-        mknod -m 0600 "/dev/$D" b "$(dmsetup info --noheadings -c -o major "$DMN")" \
-            "$(dmsetup info --noheadings -c -o minor "$DMN")" && DM_NODE=/dev/$D
+    # in a container nothing creates the node, and udev's blkid needs it: make it for the test
+    if [ ! -b "/dev/$1" ]; then
+        # shellcheck disable=SC2046
+        mknod -m 0600 "/dev/$1" b $(tr : ' ' < "/sys/class/block/$1/dev") && NODE=/dev/$1
     fi
-    # udevadm test in a mount namespace: rules of the image, empty /run/udev (database and runtime rules; in a
-    # container without udev /run/udev does not exist yet)
-    test_dm() {
-        unshare -m sh -c 'mkdir -p /run/udev && mount -t tmpfs tmpfs /run/udev && mount --bind "$1/usr/lib/udev/rules.d" /usr/lib/udev/rules.d \
-            && mount --bind "$2" /etc/udev/rules.d && udevadm test --action=add "/sys/class/block/$3"' sh "$V" "$1" "$D" 2>/dev/null | sed 's/^ *//'
-    }
-    out=$(test_dm "$V/etc/udev/rules.d")
-    if ! dd if="/dev/$D" of=/dev/null bs=512 count=1 status=none 2>/dev/null; then
-        # e.g. an LXC container whose device cgroup allows loop but not device-mapper (major 252) devices
-        echo "  --    add without database: SKIPPED, /dev/$D cannot be opened here (container?), udev's blkid needs it"
+    out=$(test_add "$1" "$V/etc/udev/rules.d")
+    if ! dd if="/dev/$1" of=/dev/null bs=512 count=1 status=none 2>/dev/null; then
+        # e.g. an LXC container whose device cgroup allows loop devices but not these
+        echo "  --    $2: SKIPPED, /dev/$1 cannot be opened here (container?), udev's blkid needs it"
     elif echo "$out" | grep -q "^DEVLINKS=.*/dev/disk/by-uuid/$U1" && ! echo "$out" | grep -q '^SYSTEMD_READY=0'; then
-        ok "add without database: /dev/disk/by-uuid/$U1 and device ready for systemd"
+        ok "$2: /dev/disk/by-uuid/$U1 and device ready for systemd"
     else
-        no "add without database: no by-uuid or SYSTEMD_READY=0 (/boot would not mount)"
+        no "$2: no by-uuid or SYSTEMD_READY=0 (/boot would not mount)"
         echo "$out" | grep -E '^(DEVLINKS|SYSTEMD_READY|DM_)' | sed 's/^/        /'
     fi
+}
+# initramfs 3.12 (fetch-parts-mirror.sh): the whole image on a loop device with partitions, /boot is /dev/loopNp1
+LOOP_T=$(loop_attach "$IMG" 0 "$SECTORS" -r -P)
+if [ -e "/sys/class/block/${LOOP_T#/dev/}p1/dev" ]; then
+    test_boot "${LOOP_T#/dev/}p1" "partition of a loop device"
+    [ -z "$NODE" ] || { rm -f "$NODE"; NODE=; }
+else
+    no "losetup -P: no partitions of the test loop device"
+fi
+losetup -d "$LOOP_T" 2>/dev/null || true
+# initramfs 3.7.2 (fetch-parts.sh): kpartx, /boot is a device-mapper device. On a separate loop with only the bytes of
+# p1: the image loop has its partitions mounted
+LOOP_T=$(loop_attach "$IMG" 2048 497664 -r)
+if dmsetup create --readonly "$DMN" --table "0 497664 linear $LOOP_T 0"; then
+    D=$(dmsetup info --noheadings -c -o blkdevname "$DMN")
+    test_boot "$D" "device-mapper device"
     empty=$(mktemp -d)
-    if test_dm "$empty" | grep -q '^SYSTEMD_READY=0'; then
+    if test_add "$D" "$empty" | grep -q '^SYSTEMD_READY=0'; then
         echo "  --    without 54-dm-initramfs.rules: SYSTEMD_READY=0 and no by-uuid (the cause of the emergency mode)"
     else
         echo "  --    without 54-dm-initramfs.rules the device would be ready anyway (dm rules changed?)"
     fi
     rmdir "$empty"
-    [ -n "$DM_NODE" ] && rm -f "$DM_NODE"
+    [ -z "$NODE" ] || { rm -f "$NODE"; NODE=; }
     dmsetup remove "$DMN" 2>/dev/null || true
-    losetup -d "$LOOP_DM" 2>/dev/null || true; LOOP_DM=
+    losetup -d "$LOOP_T" 2>/dev/null || true; LOOP_T=
 else
     no "dmsetup create of the test device"
 fi
@@ -203,6 +239,7 @@ MD=$V/usr/lib/modules/$KVER
 grep -q '^extra/snd-soc-tas5782m.ko:' "$MD/modules.dep" && ok "modules.dep: extra/snd-soc-tas5782m.ko" || no "modules.dep without tas5782m"
 grep -q 'tas5782m' "$MD/modules.alias" && ok "modules.alias: tas5782m" || no "modules.alias without tas5782m"
 grep -aq 'parm=volume_mode:' "$MD/extra/snd-soc-tas5782m.ko" && ok "tas5782m with hardware volume" || no "tas5782m is the old driver (no hardware volume)"
+for_this_kernel "$MD/extra/snd-soc-tas5782m.ko" snd-soc-tas5782m.ko
 [ -z "$(find "$MD/extra" -name "*dbg*")" ] && ok "no -dbg module" || no "-dbg module present"
 grep -q '^kernel/drivers/net/wireless/ath/ath10k/ath10k_sdio.ko' "$MD/modules.dep" && ok "modules.dep: ath10k_sdio" || no "ath10k_sdio"
 for m in bmc150-accel-i2c bmc150-accel-core; do
@@ -261,12 +298,16 @@ if [ "$rebuilt" = 0 ]; then
 elif [ "$rebuilt" = 1 ]; then
     no "q6asm and q6asm-dai: one rebuilt, one from the kernel package"
 else
-    for f in q6asm.ko q6asm-dai.ko; do
-        vm=$(grep -ao 'vermagic=[^[:cntrl:]]*' "$Q/$f" 2>/dev/null)
-        [ "$vm" = "vermagic=$KVER SMP preempt mod_unload aarch64" ] && ok "$f rebuilt (driver/q6asm): $vm" \
-            || no "$f: vermagic '${vm#vermagic=}', expected $KVER"
-    done
+    for f in q6asm.ko q6asm-dai.ko; do for_this_kernel "$Q/$f" "$f rebuilt (driver/q6asm)"; done
     grep -q 'qcom,q6asm-dais' "$MD/modules.alias" && ok "modules.alias: qcom,q6asm-dais" || no "modules.alias without qcom,q6asm-dais"
+fi
+# video decoder: the kernel package's venus-core (it does not start with our firmware), or the one of driver/venus
+VENUS=$MD/kernel/drivers/media/platform/qcom/venus/venus-core.ko
+if grep -aqs 'intree=Y' "$VENUS"; then
+    VENUS=
+    echo "  skip  kernel package's venus-core: no hardware video decoder (optional, driver/venus)"
+else
+    for_this_kernel "$VENUS" "venus-core.ko rebuilt (driver/venus)"
 fi
 
 # digital microphone codec and baseline DTB (driver/msm8916-wcd-digital): patched together or not at all. The
@@ -484,27 +525,26 @@ if grep -Eq '^[[:space:]]*fdt[[:space:]]' "$E" || [ -e "$MD/extra/s5kc505a.ko" ]
         no_fb_wait "$NC" && ok "extlinux.conf.nocamera: $NO_FB_WAIT once on the kernel command line" \
             || no "extlinux.conf.nocamera: not exactly one deviceinfo_no_framebuffer=, expected $NO_FB_WAIT"
     fi
-    vm=$(grep -ao 'vermagic=[^[:cntrl:]]*' "$MD/extra/s5kc505a.ko" 2>/dev/null)
-    [ "$vm" = "vermagic=$KVER SMP preempt mod_unload aarch64" ] && ok "s5kc505a.ko: $vm" || no "s5kc505a.ko: vermagic '${vm#vermagic=}', expected $KVER"
+    for_this_kernel "$MD/extra/s5kc505a.ko" s5kc505a.ko
     grep -q '^extra/s5kc505a.ko:' "$MD/modules.dep" && ok "modules.dep: extra/s5kc505a.ko" || no "modules.dep without s5kc505a"
     grep -q 'samsung,s5kc505a' "$MD/modules.alias" && ok "modules.alias: samsung,s5kc505a" || no "modules.alias without s5kc505a"
     for p in v4l-utils gstreamer1.0-tools; do
         if installed $p; then ok "$p $(dpkgq -W -f='${Version}' $p)"; else no "$p not installed"; fi
     done
-    # libcamera 0.7 of trixie-backports (trixie's 0.4 cannot follow the sensor's flips: upside-down frames)
-    for p in libcamera0.7 libcamera-ipa gstreamer1.0-libcamera; do
+    # libcamera 0.8 of trixie-backports (trixie's 0.4 cannot follow the sensor's flips: upside-down frames)
+    for p in libcamera0.8 libcamera-ipa gstreamer1.0-libcamera; do
         v=$(dpkgq -W -f='${Version}' $p)
         case "$v" in
-            0.[7-9].*~bpo13*) installed $p && ok "$p $v (trixie-backports)" || no "$p not installed" ;;
-            *) no "$p ${v:-not installed}, expected 0.7 or newer from trixie-backports" ;;
+            0.[89].*~bpo13*) installed $p && ok "$p $v (trixie-backports)" || no "$p not installed" ;;
+            *) no "$p ${v:-not installed}, expected 0.8 or newer from trixie-backports" ;;
         esac
     done
     ! installed libcamera0.4 && ok "not trixie's libcamera0.4" || no "libcamera0.4 installed"
     # the simple pipeline handler's software ISP (qcom-camss has no ISP of its own); the .sign is checked when loaded
-    for f in libcamera/ipa/ipa_soft_simple.so libcamera/ipa/ipa_soft_simple.so.sign gstreamer-1.0/libgstlibcamera.so; do
+    for f in libcamera/ipa/ipa_softisp.so libcamera/ipa/ipa_softisp.so.sign gstreamer-1.0/libgstlibcamera.so; do
         check "/usr/lib/aarch64-linux-gnu/$f" test -s "$V/usr/lib/aarch64-linux-gnu/$f"
     done
-    check "soft_ipa_proxy" test -x "$V/usr/libexec/aarch64-linux-gnu/libcamera/soft_ipa_proxy"
+    check "softisp_ipa_proxy" test -x "$V/usr/libexec/aarch64-linux-gnu/libcamera/softisp_ipa_proxy"
     m=$(debian_mesa)
     [ -z "$m" ] && ok "camera userspace without Debian Mesa" || no "Debian Mesa installed with the camera userspace: $m"
     # trixie-backports stays in the sources (updates for libcamera) at Debian's default priority: no pin raises it
@@ -587,9 +627,13 @@ if grep -q '^AirPlay runtime: GStreamer' "$V/etc/thinksmart-version"; then
         check "GStreamer plugin $f" test -e "$V/usr/lib/aarch64-linux-gnu/gstreamer-1.0/$f"
     done
     if [ "$MOBILE" = 0 ]; then
+        ! installed gstreamer1.0-plugins-bad && ok "not the whole gstreamer1.0-plugins-bad (GTK, onnxruntime, ...)" \
+            || no "gstreamer1.0-plugins-bad installed"
         check "AirPlay subset" installed gstreamer1.0-plugins-bad-airplay
-        if installed gstreamer1.0-plugins-bad; then no "gstreamer1.0-plugins-bad installed"; fi
+    else
+        ok "mobile desktop: the whole gstreamer1.0-plugins-bad is in (its GTK pipeline needs it)"
     fi
+    [ -n "$VENUS" ] || echo "  skip  no hardware decoder for screen mirroring (driver/venus); sound does not need it"
 else
     AIRPLAY=0
     if [ "$WEB" = 0 ] && [ "$CAMERA" = 0 ] && [ "$MOBILE" = 0 ]; then
@@ -598,11 +642,21 @@ else
     fi
 fi
 
+GENERIC=0
+grep -q '^image: generic' "$V/etc/thinksmart-version" 2>/dev/null && GENERIC=1
+
 echo "-- services"
-for s in NetworkManager ssh systemd-timesyncd nftables avahi-daemon msm-firmware-loader thinksmart-audio thinksmart-light \
-         thinksmart-boot-report thinksmart-boot-report-done thinksmart-zram thinksmart-usbnet thinksmart-ssh-hostkeys systemd-networkd; do
+for s in NetworkManager ssh systemd-timesyncd nftables avahi-daemon msm-firmware-loader thinksmart-clear-console \
+         thinksmart-audio thinksmart-light thinksmart-boot-report thinksmart-boot-report-done thinksmart-zram \
+         thinksmart-usbnet systemd-networkd thinksmart-setup-boot; do
     st=$(enabled "$s"); [ "$st" = enabled ] && ok "$s: $st" || no "$s: $st"
 done
+# the ssh host keys: in the image (GENERIC=0, thinksmart-ssh-hostkeys regenerates them if lost) or made on the device
+if [ "$GENERIC" = 1 ]; then
+    st=$(enabled thinksmart-ssh-keygen); [ "$st" = enabled ] && ok "thinksmart-ssh-keygen: $st" || no "thinksmart-ssh-keygen: $st"
+else
+    st=$(enabled thinksmart-ssh-hostkeys); [ "$st" = enabled ] && ok "thinksmart-ssh-hostkeys: $st" || no "thinksmart-ssh-hostkeys: $st"
+fi
 for s in alsa-restore alsa-state; do
     st=$(enabled "$s"); [ "$st" = masked ] && ok "$s: $st" || no "$s: $st (should be masked)"
 done
@@ -622,7 +676,9 @@ grep -q '^unmanaged-devices=interface-name:usb0$' "$V/etc/NetworkManager/conf.d/
     && ok "NetworkManager leaves usb0 to networkd" || no "NetworkManager usb0 unmanaged rule"
 grep -q '^iifname "usb0" udp dport 67 accept' "$V/etc/nftables.d/thinksmart-usbnet.nft" \
     && grep -q '^iifname "usb0" tcp dport { 22, 8080 } accept' "$V/etc/nftables.d/thinksmart-usbnet.nft" \
-    && ok "firewall: DHCP, ssh and provisioning only on usb0" || no "usb0 firewall rule"
+    && grep -q '^ip saddr \$LAN_V4 tcp dport 8080 accept' "$V/etc/nftables.d/thinksmart-usbnet.nft" \
+    && grep -q '^ip6 saddr \$LAN_V6 tcp dport 8080 accept' "$V/etc/nftables.d/thinksmart-usbnet.nft" \
+    && ok "firewall: DHCP on usb0, ssh on usb0, setup port on usb0 and the LAN" || no "usb0 firewall rule"
 check "thinksmart-usbsetup script" test -x "$V/usr/local/sbin/thinksmart-usbsetup"
 python3 - "$V/usr/local/sbin/thinksmart-usbsetup" >/dev/null 2>&1 <<'PYSYNTAX'
 import sys
@@ -632,7 +688,8 @@ PYSYNTAX
 grep -q '^ExecStart=/usr/local/sbin/thinksmart-usbsetup$' "$V/etc/systemd/system/thinksmart-usbsetup.service" \
     && grep -q '^Requires=thinksmart-usbnet.service$' "$V/etc/systemd/system/thinksmart-usbsetup.service" \
     && grep -q '^Restart=no$' "$V/etc/systemd/system/thinksmart-usbsetup.service" \
-    && ok "thinksmart-usbsetup.service: manual USB-only server, not enabled at boot" || no "thinksmart-usbsetup.service"
+    && grep -q '^BIND_ADDRESS = "0.0.0.0"$' "$V/usr/local/sbin/thinksmart-usbsetup" \
+    && ok "thinksmart-usbsetup.service: manual server on every interface, not enabled at boot" || no "thinksmart-usbsetup.service"
 
 echo "-- touch desktop"
 if grep -Eq '^desktop: labwc/(rofi/waybar|mobile)'  "$V/etc/thinksmart-version"; then
@@ -800,14 +857,21 @@ else
         && ok "desktop off: no labwc, screen daemon or settings program" || no "desktop off but desktop programs present"
     [ ! -e "$V/usr/local/bin/thinksmart-ime" ] && [ ! -e "$V/usr/local/lib/thinksmart-ime" ] \
         && ok "desktop off: no touch-ime backend files" || no "desktop off but touch-ime files present"
-    echo "  getty@tty1: $(enabled getty@tty1) (login on the screen)"
+    echo "  screen: thinksmart-console (status and login, fbterm on tty1)"
 fi
 
 echo "-- system"
-echo "  hostname $(cat "$V/etc/hostname")"
-grep -q "^127.0.1.1[[:space:]]*$(cat "$V/etc/hostname")\$" "$V/etc/hosts" && ok "/etc/hosts" || no "/etc/hosts"
-[ ! -s "$V/etc/machine-id" ] && [ "$(readlink "$V/var/lib/dbus/machine-id")" = /etc/machine-id ] \
-    && ok "machine-id absent: generated per device on first boot" || no "machine-id is embedded in the image"
+st=$(enabled getty@tty1); [ "$st" = masked ] && ok "getty@tty1: masked (thinksmart-console or labwc has the screen)" || no "getty@tty1: $st (should be masked)"
+if [ -e "$V/etc/hostname" ]; then
+    echo "  hostname $(cat "$V/etc/hostname")"
+    grep -q "^127.0.1.1[[:space:]]*$(cat "$V/etc/hostname")\$" "$V/etc/hosts" && ok "/etc/hosts" || no "/etc/hosts"
+elif [ "$GENERIC" = 1 ]; then
+    st=$(enabled thinksmart-hostname); [ "$st" = enabled ] && ok "no /etc/hostname: thinksmart-hostname (from the Wi-Fi MAC) at the first boot" || no "no /etc/hostname and thinksmart-hostname $st"
+    ! grep -q '^127\.0\.1\.1' "$V/etc/hosts" && ok "/etc/hosts without 127.0.1.1 (added at the first boot)" || no "/etc/hosts has a 127.0.1.1 line"
+    check "thinksmart-hostname script (sh -n)" sh -n "$V/usr/local/sbin/thinksmart-hostname"
+else
+    no "no /etc/hostname"
+fi
 echo "  time zone $(readlink "$V/etc/localtime")"
 LC=$(sed -n 's/^LANG=//p' "$V/etc/default/locale" 2>/dev/null | head -1)
 if [ -n "$LC" ]; then
@@ -819,20 +883,56 @@ if [ -n "$LC" ]; then
 else
     no "/etc/default/locale"
 fi
+awk -F: '$1=="root"{found=1; exit !($2 ~ /^(\$|!)/)} END{if (!found) exit 1}' "$V/etc/shadow" && ok "root password set or locked" || no "root without password"
 python3 -B "$(dirname "$0")/verify-policy.py" "$V" "$expect_root" "$expect_wifi" "$expect_keys" \
     && ok "root, authorized keys, NetworkManager profiles, manual USB setup and project files" \
     || no "image policy"
 grep -q '^PasswordAuthentication no' "$V/etc/ssh/sshd_config.d/thinksmart.conf" && ok "ssh without passwords" || no "sshd"
-if find "$V/etc/ssh" -maxdepth 1 -name 'ssh_host_*_key' -print -quit | grep -q .; then
-    no "ssh host private keys embedded in the image"
+WP=$V/etc/NetworkManager/system-connections/wifi.nmconnection
+if [ "$GENERIC" = 1 ]; then
+    echo "-- generic image: nothing of the builder, identities made on the device"
+    [ -f "$V/etc/machine-id" ] && [ ! -s "$V/etc/machine-id" ] && ok "machine-id empty (made at the first boot)" \
+        || no "machine-id: missing or not empty"
+    st=$(enabled systemd-firstboot); [ "$st" = masked ] && ok "systemd-firstboot: masked (no prompts on a device without keyboard)" || no "systemd-firstboot: $st"
+    [ ! -s "$V/root/.ssh/authorized_keys" ] && ok "no root authorized_keys" || no "root authorized_keys present"
+    awk -F: '$1=="root"{found=1; exit !($2 ~ /^[!*]/)} END{if (!found) exit 1}' "$V/etc/shadow" && ok "root password locked" || no "root password set"
+    [ -z "$(ls "$V"/etc/ssh/ssh_host_* 2>/dev/null)" ] && ok "no ssh host keys" || no "ssh host keys in the image"
+    [ -z "$(ls -A "$V/etc/NetworkManager/system-connections" 2>/dev/null)" ] && ok "no NetworkManager connection profile (Wi-Fi set up on the device)" || no "NetworkManager connection profiles present"
+    for f in var/lib/systemd/random-seed var/lib/systemd/credential.secret var/lib/NetworkManager/secret_key; do
+        [ ! -e "$V/$f" ] && ok "no /$f" || no "/$f in the image"
+    done
+    # nothing secret anywhere it could hide: private keys, Wi-Fi PSKs (file names only, never the contents)
+    keys=$(grep -rlsIE 'BEGIN ([A-Z]+ )?PRIVATE KEY|OPENSSH PRIVATE' "$V/etc" "$V/root" "$V/var" "$V/boot" "$V/home" "$V/opt" \
+        "$V/srv" "$V/usr/local" 2>/dev/null | sed "s|^$V||")
+    [ -z "$keys" ] && ok "no private key in /etc, /root, /var, /boot, /home, /opt, /srv, /usr/local" || no "private keys: $keys"
+    stray=$(find "$V/root" -mindepth 1 ! -name .bashrc ! -name .profile ! -name .ssh 2>/dev/null | sed "s|^$V||" | tr '\n' ' ')
+    [ -z "$stray" ] && ok "/root holds only .bashrc, .profile and an empty .ssh" || no "files in /root: $stray"
+    # apt asks the presets when it installs a service on the device
+    grep -rqs '^disable \*' "$V/etc/systemd/system-preset" \
+        && no "a unit preset keeps off every service installed later" \
+        || ok "no unit preset against the services installed later"
+    psk=$(grep -rlsE '^[[:space:]]*(psk|wep-key[0-9]|password)=.' "$V/etc/NetworkManager" "$V/etc/wpa_supplicant" "$V/var/lib/NetworkManager" 2>/dev/null | sed "s|^$V||")
+    [ -z "$psk" ] && ok "no Wi-Fi PSK or password in NetworkManager or wpa_supplicant files" || no "Wi-Fi secrets: $psk"
+    [ ! -e "$V/etc/NetworkManager/system-connections/wifi.nmconnection" ] && ok "no wifi.nmconnection" || no "wifi.nmconnection present"
+    case "$(stat -c %a "$V/root/.ssh" 2>/dev/null)" in 700) ok "/root/.ssh 0700 (for a key added later)" ;; *) no "/root/.ssh missing or not 0700" ;; esac
 else
-    [ -L "$V/etc/systemd/system/ssh.service.wants/thinksmart-ssh-hostkeys.service" ] \
-        && [ ! -L "$V/etc/systemd/system/ssh.service.wants/sshd-keygen.service" ] \
-        && grep -q '^ExecStart=/usr/bin/ssh-keygen -A$' "$V/etc/systemd/system/thinksmart-ssh-hostkeys.service" \
-        && grep -q '^Before=ssh.service$' "$V/etc/systemd/system/thinksmart-ssh-hostkeys.service" \
-        && ok "no ssh host keys in image; generated before first sshd start" || no "thinksmart-ssh-hostkeys.service"
+    # GENERIC=0: the machine-id and the ssh host keys of this build are in the image (a reflash of the same image
+    # keeps the device's identity); thinksmart-ssh-hostkeys regenerates the keys if they are ever lost
+    grep -Eq '^[0-9a-f]{32}$' "$V/etc/machine-id" && ok "machine-id" || no "machine-id"
+    [ "$(readlink "$V/var/lib/dbus/machine-id")" = /etc/machine-id ] && ok "dbus machine-id link" || no "dbus machine-id link"
+    check "ssh host keys" test -s "$V/etc/ssh/ssh_host_ed25519_key"
+    if [ -s "$V/root/.ssh/authorized_keys" ]; then
+        grep -q '^ssh-' "$V/root/.ssh/authorized_keys" && [ "$(stat -c %a "$V/root/.ssh/authorized_keys")" = 600 ] \
+            && ok "root authorized_keys ($(grep -c '^ssh-' "$V/root/.ssh/authorized_keys") keys)" || no "authorized_keys"
+    fi
+    if [ -f "$WP" ]; then
+        [ "$(stat -c '%a %U' "$WP")" = "600 root" ] && ok "Wi-Fi profile 0600 root" || no "permissions of the Wi-Fi profile"
+        grep -q '^ssid=.' "$WP" && grep -q '^psk=.' "$WP" && grep -q '^autoconnect-retries=0$' "$WP" \
+            && ok "Wi-Fi profile: SSID and PSK present, no endless retries$(grep -q '^cloned-mac-address=' "$WP" && echo ', fixed MAC')" || no "Wi-Fi profile"
+    fi
 fi
 grep -q '^wifi.scan-rand-mac-address=no' "$V/etc/NetworkManager/conf.d/thinksmart.conf" && ok "scans without random MAC" || no "NM conf"
+# the journal stays in RAM: volatile, compressed, bounded (the eMMC is slow and small)
 grep -q '^Storage=volatile' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \
     && grep -q '^Compress=yes' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \
     && grep -q '^RuntimeMaxUse=64M' "$V/etc/systemd/journald.conf.d/thinksmart.conf" \
@@ -853,10 +953,69 @@ grep -q '^ExecStart=/usr/sbin/zramctl /dev/zram0 --size 1900M --algorithm lz4$' 
     && grep -q '^ExecStartPre=/bin/sh -c .*/sys/module/msm/parameters/enable_eviction' "$ZS" \
     && ok "thinksmart-zram.service: 1900M lz4, eviction precondition" || no "thinksmart-zram.service"
 check "zramctl" test -x "$V/usr/sbin/zramctl"
-nft -c -f "$V/etc/nftables.conf" >/dev/null 2>&1 && ok "nftables.conf valid (nft -c)" || no "nftables.conf"
+out=$(nft_check "$V/etc/nftables.conf") && ok "nftables.conf valid, with nftables.d (nft -c)" \
+    || { no "nftables.conf, or a file in nftables.d: nft would load no rule at all"
+         echo "$out" | head -5 | sed "s|$V||; s/^/        /"; }
 grep -q '^[[:space:]]*include "/etc/nftables.d/\*.nft"' "$V/etc/nftables.conf" && test -d "$V/etc/nftables.d" \
     && ok "nftables.d: applications' rules included" || no "nftables.d"
+# Wi-Fi setup (docs/wifi-setup.md): its chain is empty in the file, filled only while the access point is up
+awk '/^[[:space:]]*chain setup \{/{c=1; next} c && /^[[:space:]]*\}/{exit} c && /[^[:space:]]/ && !/^[[:space:]]*#/{bad=1} END{exit !(c && !bad)}' \
+    "$V/etc/nftables.conf" && grep -q '^[[:space:]]*jump setup' "$V/etc/nftables.conf" \
+    && ok "nftables: empty chain setup, jumped to from input (Wi-Fi setup)" || no "nftables: chain setup missing, not empty or not used"
+echo "-- Wi-Fi setup"
+for f in /usr/local/sbin/thinksmart-setup /usr/local/sbin/thinksmart-setup-needed /usr/local/sbin/thinksmart-setup-watch; do check "$f" test -x "$V$f"; done
+# Boot picture: the tool and the neutral picture are there; nothing writes the splash partition by itself
+check "/usr/local/sbin/thinksmart-splash" test -x "$V/usr/local/sbin/thinksmart-splash"
+check "thinksmart-splash (sh -n)" sh -n "$V/usr/local/sbin/thinksmart-splash"
+check "neutral boot picture" test -s "$V/usr/local/share/thinksmart-splash/debian.splash"
+# What a published image must carry with it (docs/redistribution.md).
+for f in thinksmart/THIRD-PARTY.md thinksmart/LICENSE.qcom thinksmart/NOTICE.qcom thinksmart/LICENSE.wireless-regdb \
+         thinksmart/LICENSE.device-tree alsa-ucm-conf/copyright mesa-freedreno/copyright; do
+    check "licence notice: /usr/share/doc/$f" test -s "$V/usr/share/doc/$f"
+done
+check "/usr/local/sbin/thinksmart-app-install" test -x "$V/usr/local/sbin/thinksmart-app-install"
+check "/etc/systemd/system/thinksmart-app-install.service" test -s "$V/etc/systemd/system/thinksmart-app-install.service"
+[ "$(enabled thinksmart-app-install)" != enabled ] && ok "thinksmart-app-install.service: only started by the setup" \
+    || no "thinksmart-app-install.service enabled by itself"
+for f in /usr/local/share/thinksmart-setup/index.html /etc/default/thinksmart-setup \
+         /etc/thinksmart-setup/apps.d/home-companion.json /etc/thinksmart-setup/apps.d/home-companion.jpg \
+         /etc/NetworkManager/dnsmasq-shared.d/thinksmart-setup.conf /etc/systemd/system/thinksmart-setup.service; do
+    check "$f" test -s "$V$f"
+done
+# the list install.py --app fills in inside the image file: its marker line, then line feeds up to 256 bytes
+[ "$(stat -c %s "$V/etc/thinksmart-setup/ticked" 2>/dev/null)" = 256 ] \
+    && [ "$(head -n 1 "$V/etc/thinksmart-setup/ticked")" = '#@thinksmart-setup-ticked-applications@#' ] \
+    && ok "/etc/thinksmart-setup/ticked (room for install.py --app)" || no "/etc/thinksmart-setup/ticked: missing or changed"
+if [ "$DESKTOP" = 0 ]; then
+    [ "$(enabled thinksmart-console)" = enabled ] && [ -x "$V/etc/NetworkManager/dispatcher.d/90-thinksmart-console" ] \
+        && [ -x "$V/usr/bin/fbterm" ] && sh -n "$V/usr/local/sbin/thinksmart-console" \
+        && [ -x "$V/usr/local/sbin/thinksmart-console-back" ] \
+        && ok "thinksmart-console: status and login on the screen, drawn again when the network changes" || no "thinksmart-console not enabled, or fbterm or its scripts missing"
+else
+    [ "$(enabled thinksmart-console)" != enabled ] && ok "thinksmart-console off on the desktop (labwc owns tty1)" \
+        || no "thinksmart-console enabled on the desktop"
+fi
+sh -n "$V/usr/local/sbin/thinksmart-setup-watch" 2>/dev/null && ok "thinksmart-setup-watch (sh -n)" || no "thinksmart-setup-watch (sh -n)"
+[ -L "$V/etc/systemd/system/timers.target.wants/thinksmart-setup-watch.timer" ] && [ -s "$V/etc/systemd/system/thinksmart-setup-watch.service" ] \
+    && ok "thinksmart-setup-watch.timer: enabled (setup when the saved network stays away)" || no "thinksmart-setup-watch.timer not enabled"
+sh -n "$V/usr/local/sbin/thinksmart-setup-needed" 2>/dev/null && ok "thinksmart-setup-needed (sh -n)" || no "thinksmart-setup-needed (sh -n)"
+! grep -q '^\[Install\]' "$V/etc/systemd/system/thinksmart-setup.service" && [ "$(enabled thinksmart-setup)" != enabled ] \
+    && ok "thinksmart-setup.service only on demand or from thinksmart-setup-boot (no [Install])" || no "thinksmart-setup.service enabled by itself"
+for p in qrencode dnsmasq-base iw iproute2 sudo fbterm; do
+    if installed $p; then ok "$p $(dpkgq -W -f='${Version}' $p)"; else no "$p not installed"; fi
+done
+[ -z "$(find "$V/usr/local/sbin" "$V/usr/local/share/thinksmart-setup" -name '__pycache__' 2>/dev/null)" ] \
+    && ok "no __pycache__ under /usr/local" || no "__pycache__ under /usr/local (built on the host?)"
 check "/etc/thinksmart-version" test -s "$V/etc/thinksmart-version"
+grep -Eq '^initramfs: postmarketOS [0-9]' "$V/etc/thinksmart-version" && ok "$(grep '^initramfs:' "$V/etc/thinksmart-version")" \
+    || no "initramfs version unknown in /etc/thinksmart-version"
+if grep -q '^initramfs: .*fetch-parts-mirror' "$V/etc/thinksmart-version"; then
+    initrd hooks-extra/10-thinksmart-fsck.sh | cmp -s - "$REPO/image/initramfs/10-thinksmart-fsck.sh" \
+        && ok "initramfs: repairs a damaged root file system" \
+        || no "initramfs without our 10-thinksmart-fsck.sh: run fetch-parts-mirror.sh again"
+else
+    echo "  skip  initramfs from a device: a damaged root file system stops the boot (docs/kernel.md)"
+fi
 grep -q "^VOLUME=" "$V/etc/default/thinksmart-audio" && ok "/etc/default/thinksmart-audio" || no "/etc/default/thinksmart-audio"
 check "thinksmart-audio script" test -x "$V/usr/local/sbin/thinksmart-audio"
 check "thinksmart-light script" test -x "$V/usr/local/sbin/thinksmart-light"
@@ -867,6 +1026,7 @@ grep -q '^Type=simple$' "$V/etc/systemd/system/thinksmart-boot-report.service" &
     && ok "thinksmart-boot-report.service: Type=simple, DefaultDependencies=no" || no "thinksmart-boot-report.service"
 grep -q "^SLOW_TOTAL=[0-9]" "$V/etc/default/thinksmart-boot-report" && ok "/etc/default/thinksmart-boot-report" || no "/etc/default/thinksmart-boot-report"
 if [ -e "$MD/extra/vcnl4000.ko" ]; then
+    for_this_kernel "$MD/extra/vcnl4000.ko" vcnl4000.ko
     grep -q '^extra/vcnl4000.ko:' "$MD/modules.dep" && ok "modules.dep: extra/vcnl4000.ko (light sensor)" || no "vcnl4000.ko not in modules.dep"
 else
     echo "  skip  no vcnl4000.ko: image without the light sensor (optional)"
@@ -894,6 +1054,37 @@ inside SYSTEMD_PROC_CMDLINE= SYSTEMD_IN_INITRD=0 /usr/lib/systemd/system-generat
     || no "fstab generator: local-fs.target.requires = $(ls "$G/local-fs.target.requires" 2>/dev/null | tr '\n' ' ')"
 grep -qs '^JobRunningTimeoutSec=90$' "$G"/*.device.d/50-device-timeout.conf && ok "fstab generator: 90 s wait for the /boot device" || no "fstab generator: device-timeout"
 inside /usr/bin/python3 -c "import venv, ssl, sqlite3" 2>/dev/null && ok "python3 with venv (for applications)" || no "python3"
+# Wi-Fi setup: Python syntax, then an example screen with its QR code (qrencode of the image), and the boot check
+inside /usr/bin/python3 -c 'import sys; p = "/usr/local/sbin/thinksmart-setup"; compile(open(p).read(), p, "exec")' 2>/dev/null \
+    && ok "thinksmart-setup: Python syntax" || no "thinksmart-setup: Python syntax"
+out=$(inside /usr/bin/python3 -B /usr/local/sbin/thinksmart-app-install list 2>&1)
+echo "$out" | grep -q "^home-companion	not installed	" \
+    && ok "thinksmart-app-install list: home-companion offered, not installed" || { no "thinksmart-app-install list"; echo "$out" | sed 's/^/        /'; }
+out=$(inside /usr/bin/python3 -B /usr/local/sbin/thinksmart-setup render --plain --cols 160 --rows 50 2>&1)
+echo "$out" | grep -q 'thinksmart-setup-a1b2c3' && echo "$out" | grep -q '##' \
+    && ok "thinksmart-setup render: example screen with a QR code (qrencode works)" || { no "thinksmart-setup render"; echo "$out" | tail -3; }
+bad=
+for st in waiting wifi-error finish-apps failed ready; do
+    inside /usr/bin/python3 -B /usr/local/sbin/thinksmart-setup render --plain --state $st 2>/dev/null | grep -q 'ThinkSmart View setup' || bad="$bad $st"
+done
+[ -z "$bad" ] && ok "thinksmart-setup render: the screens of the steps" || no "thinksmart-setup render:$bad"
+inside /usr/bin/python3 -B -c 'import zoneinfo; assert "Asia/Calcutta" in zoneinfo.available_timezones()' 2>/dev/null \
+    && ok "time zones: the old names too, which Chrome gives (tzdata-legacy)" || no "time zones: no tzdata-legacy"
+# the firewall rules the setup loads while its access point is up, on top of the image's own
+# (they flush and fill the chain setup and add a table that forwards nothing from or to ap0)
+{ cat "$V/etc/nftables.conf"
+  inside /usr/bin/python3 -B -c 'import importlib.machinery as m, importlib.util as u
+l = m.SourceFileLoader("ts", "/usr/local/sbin/thinksmart-setup"); t = u.module_from_spec(u.spec_from_loader("ts", l)); l.exec_module(t)
+print(t.firewall_rules())'; } > "$V/tmp/setup.nft" 2>/dev/null
+grep -q 'iifname "ap0" drop' "$V/tmp/setup.nft" && nft_check "$V/tmp/setup.nft" >/dev/null \
+    && ok "thinksmart-setup: firewall rules of the setup network valid (nft -c)" || no "thinksmart-setup: firewall rules"
+[ ! -e "$V/var/lib/thinksmart-setup/unfinished" ] && ok "no unfinished setup in the image" || no "/var/lib/thinksmart-setup/unfinished in the image"
+inside /bin/sh /usr/local/sbin/thinksmart-setup-needed >/dev/null 2>&1; st=$?
+if [ -f "$V/etc/NetworkManager/system-connections/wifi.nmconnection" ]; then
+    [ $st = 1 ] && ok "Wi-Fi profile in the image: the Wi-Fi setup does not start at boot" || no "Wi-Fi profile in the image but thinksmart-setup-needed says $st"
+else
+    [ $st = 0 ] && ok "no Wi-Fi profile in the image: the Wi-Fi setup starts at boot" || no "no Wi-Fi profile but thinksmart-setup-needed says $st"
+fi
 inside /usr/bin/aplay -L > "$V/tmp/pcm.txt" 2>&1; grep -q '^speaker$' "$V/tmp/pcm.txt" && grep -q '^default$' "$V/tmp/pcm.txt" \
     && ok "ALSA pcms speaker and default (asound.conf parsed)" || { no "ALSA pcms"; head -5 "$V/tmp/pcm.txt"; }
 if [ "$VOICE_AEC_IMG" = 1 ]; then
@@ -967,7 +1158,7 @@ if [ "$DESKTOP" = 1 ]; then
 fi
 libs="libEGL.so.1 libGLESv2.so.2 libEGL_mesa.so.0 libgbm.so.1 gbm/dri_gbm.so"
 [ "$WEB" = 1 ] && libs="$libs libWPEWebKit-2.0.so.1 wpe-webkit-2.0/WPEWebProcess wpe-webkit-2.0/WPENetworkProcess libgstgl-1.0.so.0"
-[ "$CAMERA" = 1 ] && libs="$libs libcamera.so.0.7 libcamera/ipa/ipa_soft_simple.so gstreamer-1.0/libgstlibcamera.so"
+[ "$CAMERA" = 1 ] && libs="$libs libcamera.so.0.8 libcamera/ipa/ipa_softisp.so gstreamer-1.0/libgstlibcamera.so"
 [ "$AIRPLAY" = 1 ] && libs="$libs libplist-2.0.so.4 libdns_sd.so.1 gstreamer-1.0/libgstvideo4linux2.so gstreamer-1.0/libgstvideoparsersbad.so gstreamer-1.0/libgstunixfd.so gstreamer-1.0/libgstlibav.so"
 [ "$DESKTOP" = 1 ] && libs="$libs libgtk-4.so.1 libwayland-client.so.0"
 for f in $libs; do
@@ -977,13 +1168,13 @@ done
 if [ "$CAMERA" = 1 ]; then
     # the software ISP debayers on the GPU: libcamera links libglvnd's EGL and GLES, whose vendor is mesa-freedreno
     # (loaded above)
-    out=$(inside /usr/bin/ldd /usr/lib/aarch64-linux-gnu/libcamera.so.0.7 2>&1)
+    out=$(inside /usr/bin/ldd /usr/lib/aarch64-linux-gnu/libcamera.so.0.8 2>&1)
     echo "$out" | grep -q 'libEGL.so.1 => /' && echo "$out" | grep -q 'libGLESv2.so.2 => /' \
-        && ok "libcamera.so.0.7: libEGL.so.1 and libGLESv2.so.2 resolved (GPU debayer through mesa-freedreno)" \
-        || no "libcamera.so.0.7 without libEGL/libGLESv2"
+        && ok "libcamera.so.0.8: libEGL.so.1 and libGLESv2.so.2 resolved (GPU debayer through mesa-freedreno)" \
+        || no "libcamera.so.0.8 without libEGL/libGLESv2"
     # registers GStreamer's libcamera plugin and creates the element (no camera is opened before it starts)
     out=$(inside GST_REGISTRY=/tmp/gst-registry.bin /usr/bin/gst-inspect-1.0 libcamerasrc 2>&1)
-    echo "$out" | grep -q 'libgstlibcamera.so' && echo "$out" | grep -Eq 'Version +0\.[7-9]' && ok "gst-inspect-1.0 libcamerasrc: element loads (0.7)" \
+    echo "$out" | grep -q 'libgstlibcamera.so' && echo "$out" | grep -Eq 'Version +0\.[89]' && ok "gst-inspect-1.0 libcamerasrc: element loads (0.8)" \
         || { no "gst-inspect-1.0 libcamerasrc"; echo "$out" | head -3 | sed 's/^/        /'; }
 fi
 

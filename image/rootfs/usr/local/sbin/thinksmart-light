@@ -1,11 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
-# Light sensor at boot (run by thinksmart-light.service): the VCNL4200 at 0x51 on the sensor I2C bus has no node in
-# the postmarketOS device tree, so load vcnl4000 (built out of tree, driver/vcnl4000) and declare the chip.
-# Then set the proximity part to its most sensitive setting: with the driver's defaults (integration 1T, one pulse) it
-# reads 0 behind the cover glass. The IR LED is only on while someone reads the sensor (runtime PM), so this costs
-# nothing at rest.
+# Light sensor at boot (run by thinksmart-light.service): loads vcnl4000 (built out of tree, driver/vcnl4000) and
+# declares the VCNL4200 at 0x51 on the sensor I2C bus, whose node in the postmarketOS device tree is off, with a
+# warning: the infrared LED of the proximity part gets warm and may burn out.
+# The driver lights that LED for every reading, of the light too, until 2 s after the last one: a program that follows
+# the light keeps it on. So it gets one pulse per measurement instead of the driver's 8, an eighth of the light and of
+# the heat. Whoever needs the proximity asks for more while it is in use (driver/vcnl4000/README.md).
 set -u
 if ! modprobe vcnl4000 2>/dev/null; then
     echo "vcnl4000 module not installed: no light sensor (see driver/vcnl4000/README.md)"
@@ -19,11 +20,8 @@ for bus in /sys/devices/platform/i2c-sensors/i2c-*; do
     fi
     for d in /sys/bus/iio/devices/iio:device*; do
         if [ "$(cat "$d/name" 2>/dev/null)" = vcnl4000 ]; then
-            # 9T integration, 8 pulses, 200 mA LED: ~35 counts at rest, ~60-170 for a hand at 10-30 cm, >1500 at 2 cm
-            echo 0.000864 > "$d/in_proximity_integration_time" 2>/dev/null
-            echo 8 > "$d/in_proximity_oversampling_ratio" 2>/dev/null
-            echo 0.200000 > "$d/in_proximity_calibbias" 2>/dev/null
-            echo "light sensor: ${d##*/}, illuminance raw $(cat "$d/in_illuminance_raw" 2>/dev/null)"
+            echo 1 > "$d/in_proximity_oversampling_ratio" || echo "its infrared LED is left at 8 pulses" >&2
+            echo "light sensor: ${d##*/}"
             exit 0
         fi
     done

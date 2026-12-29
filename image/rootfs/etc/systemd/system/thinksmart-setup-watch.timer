@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Every minute: is the device still on a network? (thinksmart-setup-watch.service; a few nmcli calls)
+# Turn it off with: systemctl disable --now thinksmart-setup-watch.timer, or OFFLINE_MINUTES=0.
+[Unit]
+Description=Watch for a saved Wi-Fi network that stays away
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=20s
+
+[Install]
+WantedBy=timers.target

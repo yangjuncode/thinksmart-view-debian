@@ -1,0 +1,381 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Builds a release from the source of one commit, tries it, and leaves it as a DRAFT with all its files and SHA256SUMS.
+# It never publishes: that is done by hand, after a look at the draft and its notes (docs/releasing.md).
+#
+# Two ways to start it:
+# - push a tag v1.2, v1.2.3 or v1.2.3-rc1;
+# - Actions -> Release -> Run workflow, with the version and the commit. The tag is then made by GitHub when the draft is
+#   published; the workflow runs once more for it, sees the published release and stops.
+#
+# Everything is built here, except what docs/releasing.md lists with its checksum. The slow parts (WPE WebKit, the kernel
+# of the test in QEMU) are kept in the cache under the hash of the files that define them, and built again without it.
+#
+# The jobs hand their files to each other as artifacts, which anyone with a GitHub account can download from a public
+# repository, whatever becomes of the draft: they are kept for one day, the shortest GitHub allows.
+name: Release
+run-name: Release ${{ inputs.version || github.ref_name }}
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, for example v1.2.3 or v1.2.3-rc1
+        required: true
+        type: string
+      commit:
+        description: Commit to build (empty = the head of the branch chosen above)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# one release at a time, never stopped half-way by another one
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Version and commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+      version: ${{ steps.check.outputs.version }}
+      commit: ${{ steps.check.outputs.commit }}
+      short: ${{ steps.check.outputs.short }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version || github.ref_name }}
+          WANTED: ${{ inputs.commit || github.sha }}
+        run: |
+          stop() { echo "::error::$*"; exit 1; }
+          [[ $VERSION =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-rc[0-9]+)?$ ]] || stop "not a version: '$VERSION' (v1.2.3 or v1.2.3-rc1)"
+          commit=$(git rev-parse --verify --quiet --end-of-options "$WANTED^{commit}") || stop "no such commit: '$WANTED'"
+          git cat-file -e "$commit:image/tests/boot-qemu.py" 2>/dev/null || stop "$commit is older than this workflow: it lacks its tests"
+          go=true
+          if tagged=$(git rev-parse --verify --quiet "refs/tags/$VERSION^{commit}") && [ "$tagged" != "$commit" ]; then
+            stop "the tag $VERSION is there already, on $tagged"
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$VERSION" --silent 2>/dev/null; then
+            [ "$GITHUB_EVENT_NAME" = push ] || stop "$VERSION is published already"
+            echo "$VERSION is published already: nothing to do" | tee -a "$GITHUB_STEP_SUMMARY"
+            go=false
+          fi
+          { echo "go=$go"; echo "version=$VERSION"; echo "commit=$commit"; echo "short=$(git rev-parse --short "$commit")"; } | tee -a "$GITHUB_OUTPUT"
+
+  # lint, private data, unit tests, the setup in a container, the kernel modules, the camera DTB, Mesa
+  ci:
+    name: CI
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.check.outputs.commit }}
+    secrets: inherit
+
+  wpe:
+    name: WPE WebKit for Debian 13
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: wpe
+          key: wpe-${{ hashFiles('image/build-wpe.sh') }}
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          ./image/build-wpe.sh "$PWD/built" || { sudo tail -n 100 ~/wpe-backport/build.log; exit 1; }
+          mkdir -p wpe && cp built/libwpewebkit-2.0-1_*_arm64.deb wpe/
+      - run: sha256sum wpe/*.deb | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wpe-webkit
+          path: wpe/*.deb
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  files:
+    name: lk2nd, boot picture, source of the kernel
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 30
+    steps:
+      - name: Tools
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            ca-certificates curl git make python3 gcc-arm-none-eabi libnewlib-arm-none-eabi device-tree-compiler \
+            libfdt-dev python3-pycryptodome python3-pyasn1 python3-pyasn1-modules python3-pil
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      - name: lk2nd, the same bytes as the one that was started on a device
+        run: |
+          PARTS_DIR=$PWD/built ./image/build-lk2nd.sh
+          (cd built && sha256sum --strict -c ../image/lk2nd.sha256)
+          mkdir -p out && cp built/lk2nd-*.img out/
+      - name: Boot picture, from its source
+        run: |
+          image/tools/make-splash.py image/splash/debian.png out/debian.splash
+          cmp out/debian.splash image/rootfs/usr/local/share/thinksmart-splash/debian.splash
+      - name: Source of the kernel (frozen, taken from the release that first published it)
+        env:
+          URL: https://github.com/m0s4ik/thinksmart-view-debian/releases/download/v0.6
+        run: |
+          f=$(awk '{print $2}' kernel/source.sha256)
+          curl -fsSL --retry 5 --retry-all-errors -o "out/$f" "$URL/$f"
+          (cd out && sha256sum --strict -c ../kernel/source.sha256)
+          tar -xzOf "out/$f" "${f%.tar.gz}/config-7.1.3-msm8953" | cmp - kernel/config-7.1.3-msm8953
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: out/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  image:
+    name: Generic image, checked with verify.sh
+    needs: [check, ci, wpe]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    outputs:
+      checks: ${{ steps.build.outputs.checks }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      # everything the job makes stays outside the checkout, or the image would call itself "<commit>+changes"
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/artifacts
+          pattern: '!release-*'
+      - name: Parts and configuration
+        run: |
+          mkdir -p "$RUNNER_TEMP/parts" && cd "$RUNNER_TEMP/artifacts"
+          cp snd-soc-tas5782m-*/*.ko vcnl4000-*/*.ko venus-core-*/*.ko q6asm-*/*.ko s5kc505a-*/*.ko \
+             cd-18781y-camera-dtb/*.dtb mesa-freedreno-aarch64/*.deb wpe-webkit/*.deb "$RUNNER_TEMP/parts/"
+          ls -l "$RUNNER_TEMP/parts"
+          cat > "$RUNNER_TEMP/generic.env" <<'X'
+          GENERIC=1
+          WEB=1
+          AIRPLAY=1
+          CAMERA=1
+          DEVICE_HOSTNAME=
+          TIMEZONE=Etc/UTC
+          PARTS_DIR=/job/parts
+          WORK_DIR=/job/work
+          X
+      - name: The pinned packages of the postmarketOS mirror, which keeps only the current ones
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/mirror
+          key: mirror-${{ hashFiles('image/fetch-parts-mirror.sh') }}
+      - name: Kernel parts and image (Debian trixie, privileged for chroot and loop devices)
+        id: build
+        run: |
+          sudo modprobe -a loop dm-mod
+          docker run --rm --privileged -v /dev:/dev -v "$PWD:/src" -v "$RUNNER_TEMP:/job" -w /src debian:trixie bash -euc '
+            apt-get update -q
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ca-certificates curl openssl
+            MIRROR_CACHE=/job/mirror WORK_DIR=/job/mirror-work ./image/fetch-parts-mirror.sh /job/parts
+            ./image/build.sh /job/generic.env
+          ' 2>&1 | tee "$RUNNER_TEMP/build.log"
+          grep -qx 'VERIFY OK' "$RUNNER_TEMP/build.log"
+          echo "checks=$(sed -n '/^=== .* verify$/,/^VERIFY OK$/p' "$RUNNER_TEMP/build.log" | grep -c '^  ok    ')" | tee -a "$GITHUB_OUTPUT"
+      - name: Files of the release
+        run: |
+          cd "$RUNNER_TEMP"; mkdir -p out db; sudo chown -R "$(id -u)" mirror
+          cp work/out/thinksmart-debian-generic-*.img.gz parts/parts-mirror-packages.txt out/
+          (cd out && grep '\.gz$' ../work/out/thinksmart-debian-generic-*.img.sha256 | sha256sum --strict -c -)
+          # the list of packages, from the image itself: root starts at sector 499712
+          /sbin/debugfs -R "dump /var/lib/dpkg/status db/status" "$(echo work/out/thinksmart-debian-generic-*.img)?offset=$((499712 * 512))"
+          dpkg-query --admindir=db -W -f='${Package} ${Version} ${Architecture}\n' | LC_ALL=C sort > out/packages.txt
+          wc -l out/*.txt; ls -l out; df -h .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-image
+          path: ${{ runner.temp }}/out/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  install:
+    name: Installer with these files, on a file that stands for the eMMC
+    needs: [check, image, files]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+      - name: SHA256SUMS
+        run: |
+          cd "$RUNNER_TEMP/release"
+          sha256sum thinksmart-debian-generic-*.img.gz lk2nd-*.img debian.splash linux-msm8953-*-source.tar.gz packages.txt \
+            parts-mirror-packages.txt | tee "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+          files=(*); [ ${#files[@]} = 7 ] || { ls -l; echo "::error::not the seven files of a release"; exit 1; }
+      - name: Install, install again, restore
+        run: |
+          df -h "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/usb/1-1" "$RUNNER_TEMP/work"
+          echo 05c6 > "$RUNNER_TEMP/usb/1-1/idVendor"; echo 9008 > "$RUNNER_TEMP/usb/1-1/idProduct"
+          docker run --rm --init --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$RUNNER_TEMP/usb:/sys/bus/usb/devices:ro" \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/release:/release:ro" -v "$RUNNER_TEMP/work:/work" \
+            python:3.13-slim python3 -B /src/image/tests/install-image.py /release /work
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-sums
+          path: ${{ runner.temp }}/release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+
+  qemu-kernel:
+    name: Kernel for the test in QEMU
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 120
+    steps:
+      - name: Tools
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            ca-certificates git clang-22 lld-22 llvm-22 make flex bison bc libssl-dev libelf-dev python3 cpio \
+            rsync kmod dwarves patch
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: qemu-kernel
+          key: qemu-kernel-${{ hashFiles('image/tests/qemu-kernel.sh', 'kernel/config-7.1.3-msm8953') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: ./image/tests/qemu-kernel.sh qemu-kernel
+      - uses: actions/upload-artifact@v7
+        with:
+          name: qemu-kernel
+          path: qemu-kernel/Image-qemu
+          if-no-files-found: error
+          retention-days: 1
+
+  boot:
+    name: Starts in QEMU (first start, second, damaged disk)
+    needs: [check, image, qemu-kernel]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-image
+          path: ${{ runner.temp }}/image
+      - uses: actions/download-artifact@v8
+        with:
+          name: qemu-kernel
+          path: ${{ runner.temp }}/kernel
+      - name: Start the image
+        env:
+          COMMIT: ${{ needs.check.outputs.short }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/work"
+          docker run --rm --init -v "$PWD:/src:ro" -v "$RUNNER_TEMP:/job" -e COMMIT debian:trixie bash -euc '
+            apt-get update -q
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+              qemu-system-arm fdisk e2fsprogs python3 >/dev/null
+            python3 -B /src/image/tests/boot-qemu.py --kernel /job/kernel/Image-qemu --commit "$COMMIT" --work /job/work \
+              /job/image/thinksmart-debian-generic-*.img.gz'
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: boot-consoles
+          path: ${{ runner.temp }}/work/*.console
+          retention-days: 14
+
+  draft:
+    name: Draft release
+    needs: [check, ci, image, files, install, boot]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+      - name: Draft, with the files that were tried
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+          CHECKS: ${{ needs.image.outputs.checks }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          (cd "$RUNNER_TEMP/release" && sha256sum --strict -c SHA256SUMS)
+          # GitHub accepts two drafts of one version, and the wrong one could be published. Asked here and not in the first
+          # job: drafts are shown only to a token that can write.
+          there=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name == env.VERSION) | .html_url')
+          if [ -n "$there" ]; then
+            echo "::error::$VERSION has a release or a draft already: ${there//$'\n'/ }. To replace a draft, delete it and choose 'Re-run failed jobs' within a day"
+            exit 1
+          fi
+          .github/scripts/release-notes.sh "$VERSION" "$COMMIT" "$RUNNER_TEMP/release" > "$RUNNER_TEMP/notes.md"
+          options=(--draft --title "$VERSION" --target "$COMMIT" --notes-file "$RUNNER_TEMP/notes.md")
+          case "$VERSION" in *-rc*) options+=(--prerelease) ;; esac
+          url=$(gh release create "$VERSION" "${options[@]}" "$RUNNER_TEMP"/release/*)
+          echo "Draft of $VERSION, not published: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+          # what GitHub received, against what was tried
+          sleep 5
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.html_url == \"$url\") | .assets[] | .digest + \" \" + .name" |
+            sed -n 's/^sha256:\([0-9a-f]*\) /\1  /p' | grep -v ' SHA256SUMS$' | sort > "$RUNNER_TEMP/received"
+          sort "$RUNNER_TEMP/release/SHA256SUMS" | diff - "$RUNNER_TEMP/received" ||
+            { echo "::error::the draft does not hold the files that were tried: delete it, then 'Re-run failed jobs'"; exit 1; }
+          { echo '```'; cat "$RUNNER_TEMP/release/SHA256SUMS"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

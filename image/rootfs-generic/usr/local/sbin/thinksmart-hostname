@@ -1,0 +1,39 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# First boot of a generic image (thinksmart-hostname.service): host name thinksmart-xxxxxx from the last three bytes of
+# the Wi-Fi MAC address, written to /etc/hostname and /etc/hosts. wlan0 appears once udev has loaded ath10k with its
+# firmware; if it does not within WAIT seconds, the suffix comes from /etc/machine-id instead. Whatever the MAC does
+# later (a fixed or random one in a NetworkManager profile), the name stays.
+set -u
+WAIT=${WAIT:-30}
+[ -s /etc/hostname ] && exit 0      # (an empty file: a power cut during the first boot)
+mac=
+i=0
+while [ $i -lt $((WAIT * 2)) ]; do
+    if [ -r /sys/class/net/wlan0/address ]; then
+        mac=$(cat /sys/class/net/wlan0/address)
+        break
+    fi
+    sleep 0.5
+    i=$((i + 1))
+done
+suffix=$(echo "$mac" | tr -d ':' | tr 'A-F' 'a-f' | tail -c 7)
+case "$suffix" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) src="wlan0 $mac" ;;
+    *) suffix=$(head -c 6 /etc/machine-id 2>/dev/null); src="machine-id (no wlan0 after ${WAIT} s)" ;;
+esac
+case "$suffix" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) suffix=$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n'); src="random" ;;
+esac
+name=thinksmart-$suffix
+echo "$name" > /etc/hostname.tmp && sync /etc/hostname.tmp && mv /etc/hostname.tmp /etc/hostname
+if grep -q '^127\.0\.1\.1[[:space:]]' /etc/hosts; then
+    sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\t$name/" /etc/hosts
+else
+    printf '127.0.1.1\t%s\n' "$name" >> /etc/hosts
+fi
+hostname "$name"
+sync
+echo "host name $name (from $src)"

@@ -5,8 +5,7 @@
 
 The cover is the switch SW_CAMERA_LENS_COVER of gpio-keys (GPIO 87). The input device is found by that capability,
 not by its event number, and its state read with the EVIOCGSW ioctl. Needs read access to /dev/input/event* (root).
-Which state is which follows the kernel's meaning of the switch (1 = covered); on this device only the open cover
-has been checked so far.
+Which state is which follows the kernel's meaning of the switch (1 = covered), checked on a device both ways.
 """
 import fcntl
 import glob

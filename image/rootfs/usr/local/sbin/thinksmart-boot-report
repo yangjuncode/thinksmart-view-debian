@@ -18,12 +18,12 @@ ROOT=${ROOT:-}
 SYS=$ROOT/sys
 OUT=${RUNTIME_DIRECTORY:-/run/thinksmart-boot}
 FLAG=$OUT/default-target
-# settings: whole numbers, else the default
-case ${SLOW_TOTAL:-} in ''|*[!0-9]*) SLOW_TOTAL=30 ;; esac
-case ${SLOW_RATIO:-} in ''|*[!0-9]*) SLOW_RATIO=5 ;; esac
-case ${SLOW_BENCH_MS:-} in ''|*[!0-9]*) SLOW_BENCH_MS=0 ;; esac
-case ${BENCH_LOOPS:-} in ''|*[!0-9]*) BENCH_LOOPS=2000 ;; esac
-case ${MAX_WAIT:-} in ''|*[!0-9]*) MAX_WAIT=180 ;; esac
+# settings: whole numbers (not 08: with a 0 in front it is octal, and the sums stop the script), else the default
+case ${SLOW_TOTAL:-} in ''|*[!0-9]*|0?*) SLOW_TOTAL=30 ;; esac
+case ${SLOW_RATIO:-} in ''|*[!0-9]*|0?*) SLOW_RATIO=5 ;; esac
+case ${SLOW_BENCH_MS:-} in ''|*[!0-9]*|0?*) SLOW_BENCH_MS=0 ;; esac
+case ${BENCH_LOOPS:-} in ''|*[!0-9]*|0?*) BENCH_LOOPS=2000 ;; esac
+case ${MAX_WAIT:-} in ''|*[!0-9]*|0?*) MAX_WAIT=180 ;; esac
 [ "$SLOW_RATIO" -ge 2 ] || SLOW_RATIO=2
 # speed ratios are taken against at least FLOOR ms: the CPU time of a task is counted in scheduler ticks (4 ms at
 # HZ=250), so a few-ms sample is too coarse to compare

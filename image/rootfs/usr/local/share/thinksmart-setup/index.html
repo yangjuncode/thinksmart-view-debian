@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Andrea Mattera -->
+<!-- The page of the setup (thinksmart-setup, docs/wifi-setup.md): self-contained, no external resources. -->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>thinksmart-setup</title>
+<style>
+:root{--bg:#000;--fg:#d7dbe0;--hi:#fff;--mu:#7d8590;--ln:#2a3038;--ac:#f0457e;--fill:#d70a53;--ok:#56d364;--er:#f2b33d;
+ --mono:ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 var(--mono);overflow-x:hidden}
+header{position:sticky;top:0;background:var(--bg);display:flex;justify-content:space-between;align-items:center;
+ padding:.7rem 1rem;border-bottom:1px solid var(--ln);color:var(--mu);font-size:12px}
+.st{display:flex;align-items:center;gap:4px}
+.st i{width:10px;height:10px;border:1px solid var(--mu)}
+.st i.d{background:var(--ok);border-color:var(--ok)}.st i.c{background:var(--fill);border-color:var(--fill)}
+.st span{margin-left:6px}
+main{max-width:30rem;margin:0 auto;padding:1.1rem 1rem 3rem}
+h1{font:700 17px var(--mono);color:var(--hi);margin:.2rem 0 .9rem}
+h1::before{content:"$ ";color:var(--ac)}
+h1.done{color:var(--ok)}h1.done::before{content:"\2713  "}
+p{margin:.6rem 0}.m{color:var(--mu)}.ok{color:var(--ok)}.er{color:var(--er)}.ac{color:var(--ac)}
+label.f{display:flex;align-items:baseline;gap:.75rem;border-bottom:1px solid #3a424b;padding:.6rem 0 .35rem;margin-top:.5rem}
+label.f span{color:var(--mu);flex:none;width:5.2rem}
+label.f input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--hi);font:inherit;padding:0;caret-color:var(--ac);border-radius:0}
+label.f:focus-within{border-color:var(--ac)}label.f.bad{border-color:var(--er)}label.f.good{border-color:var(--ok)}
+textarea{width:100%;min-height:5.5rem;margin-top:.6rem;background:none;border:1px solid #3a424b;color:var(--hi);font:16px/1.4 var(--mono);padding:.5rem;border-radius:0}
+button{display:block;width:100%;margin-top:1.1rem;padding:.8rem;border:1px solid #e6e9ed;border-radius:0;background:#e6e9ed;color:#000;font:700 15px var(--mono);cursor:pointer}
+button::before{content:"[ "}button::after{content:" ]"}
+button.sec{background:none;color:var(--fg);border-color:#4a525b;margin-top:.6rem}
+button:disabled{background:none;color:#4a525b;border-color:#2c333a}
+button.busy{background:none;color:var(--fg);border-color:#4a525b}button.busy::before,button.busy::after{content:none}
+#code{width:100%;font:700 26px var(--mono);letter-spacing:.35em;text-align:center;background:none;border:1px solid #3a424b;color:var(--hi);padding:.6rem 0 .6rem .35em;border-radius:0;outline:0}
+#code:focus{border-color:var(--ac)}
+.nets{border:1px solid var(--ln);max-height:15.5rem;overflow-y:auto}
+.nets button{display:flex;justify-content:space-between;margin:0;padding:.65rem .75rem;border:0;border-bottom:1px solid var(--ln);background:none;color:var(--fg);font-weight:400;text-align:left}
+.nets button::before,.nets button::after{content:none}
+.nets button:last-child{border-bottom:0}
+.nets button.sel{background:#15181c;color:var(--hi)}.nets .sel .nm::first-letter{color:var(--ac)}
+.nets .nm::before{content:"  "}.nets .sel .nm::before{content:"> "}.nets .nm{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.nets .b{color:var(--mu);flex:none}
+.opt{margin-top:.4rem}
+.opt label{display:flex;gap:.6rem;padding:.5rem 0;color:var(--mu);cursor:pointer}
+.app{border:1px solid #3a424b}
+.app .top{display:grid;grid-template-columns:64px 1fr;gap:.9rem;align-items:center;padding:.9rem}
+.app img{width:64px;height:64px;display:block;border:1px solid #3a424b}
+.app b{display:block;color:var(--hi);font-size:16px}.app .top span{display:block;color:var(--mu);font-size:12px}
+.app .ds{margin:0;padding:0 .9rem .9rem;font-size:13.5px}
+.app label{padding:.75rem .9rem;border-top:1px solid #3a424b}
+.tick{display:flex;gap:.6rem;cursor:pointer;color:var(--mu)}
+/* the browser's own boxes, unless it can draw ours: without :has() (before 2022) they would always look empty */
+@supports selector(:has(a)){
+.opt input,.tick input{position:absolute;opacity:0}
+.opt label::before{content:"( )";flex:none;color:var(--mu)}.tick::before{content:"[ ]";flex:none;color:var(--mu)}
+.opt label:has(input:checked),.tick:has(input:checked){color:var(--hi)}
+.opt label:has(input:checked)::before{content:"(\2022)";color:var(--ac)}
+.tick:has(input:checked)::before{content:"[x]";color:var(--ac)}
+.opt label:has(input:focus-visible),.tick:has(input:focus-visible){outline:1px solid var(--ac);outline-offset:2px}}
+#adv{margin-top:.6rem;border-top:0;padding-top:0}#adv summary,#adv .tick{padding:.5rem 0}
+#pre-n{margin:0;font-size:13.5px;white-space:pre-line;overflow-wrap:anywhere}
+details{margin-top:1.2rem;border-top:1px solid var(--ln);padding-top:.8rem}
+summary{color:var(--mu);cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}
+summary::before{content:"\25B8  "}details[open] summary::before{content:"\25BE  "}
+pre{margin:.2rem 0;font:inherit;white-space:pre-wrap}
+.bar{color:#e6e9ed}.dim{color:#4a525b}
+.sp::before{content:"|";animation:sp .8s steps(1) infinite}
+@keyframes sp{0%{content:"|"}25%{content:"/"}50%{content:"-"}75%{content:"\\"}}
+@media(prefers-reduced-motion:reduce){.sp::before{animation:none}}
+[hidden]{display:none!important}
+.link{display:inline;width:auto;margin:0;padding:0;border:0;background:none;color:var(--mu);font:inherit;text-decoration:underline}
+.link::before,.link::after{content:none}
+</style></head><body>
+<header><span>thinksmart-setup</span><span class="st" id="st" hidden><i></i><i></i><i></i><i></i><span id="stn"></span></span></header>
+<main>
+<p class="er" id="lost" role="alert" hidden>! no answer from the device. Is this still on its setup network?</p>
+
+<section id="s-code">
+ <h1>enter the code</h1>
+ <p class="m">The six digits on the device's screen.</p>
+ <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="Code">
+ <p class="er" id="code-e" role="alert" hidden></p>
+ <button id="code-go">continue</button>
+</section>
+
+<section id="s-wifi" hidden>
+ <h1>choose your Wi-Fi</h1>
+ <div id="now" hidden>
+  <p class="ok" id="now-t"></p>
+  <button id="keep">keep it</button>
+  <button class="sec" id="change">choose another</button>
+ </div>
+ <div id="pick">
+ <div class="nets" id="nets"></div>
+ <label class="f" id="ssid-f" hidden><span>name</span><input id="ssid" maxlength="32" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+ <label class="f" id="psk-f"><span>password</span><input id="psk" type="password" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+ <p class="er" id="wifi-e" role="alert" hidden></p>
+ <button id="wifi-go" disabled>connect</button>
+ <button class="sec" id="rescan">search again</button>
+ </div>
+</section>
+
+<section id="s-login" hidden>
+ <p><span class="ok" id="wifi-ok"></span> <button class="link" id="wifi-back">change</button></p>
+ <h1>who logs in?</h1>
+ <label class="f" id="user-f"><span>user</span><input id="user" maxlength="31" autocorrect="off" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+ <p class="er" id="user-e" hidden></p>
+ <p class="m" style="margin-top:1.1rem" id="how-q">how does this user log in?</p>
+ <div class="opt">
+  <label><input type="radio" name="how" value="password" checked>password</label>
+  <label><input type="radio" name="how" value="github">SSH keys from GitHub</label>
+  <label><input type="radio" name="how" value="key">paste an SSH key</label>
+ </div>
+ <div id="how-password"><label class="f"><span>password</span><input id="pw" type="password" maxlength="128" autocomplete="new-password"></label><p class="m" id="pw-h">At least 8 characters.</p></div>
+ <div id="how-github" hidden><label class="f" id="gh-f"><span>github</span><input id="gh" maxlength="40" autocorrect="off" autocomplete="off" autocapitalize="off" spellcheck="false"></label><p id="gh-s" class="m">&nbsp;</p></div>
+ <div id="how-key" hidden><textarea id="key" placeholder="ssh-ed25519 AAAA… you@laptop" spellcheck="false" autocapitalize="off"></textarea><p id="key-s" class="m">&nbsp;</p></div>
+ <p class="er" id="login-e" role="alert" hidden></p>
+ <button id="login-go" disabled>continue</button>
+ <button class="sec" id="login-skip" hidden>keep the logins as they are</button>
+</section>
+
+<section id="s-apps" hidden>
+ <p><span class="ok" id="login-ok"></span> <button class="link" id="login-back">change</button></p>
+ <h1 id="apps-h">add an application?</h1>
+ <div id="apps"></div>
+ <details id="adv" hidden><summary>advanced</summary>
+  <label class="tick"><input type="checkbox" id="pre" autocomplete="off" aria-describedby="pre-n">also offer release candidates (versions still being tested)</label>
+  <p class="m" id="pre-n" role="status"></p>
+ </details>
+ <p class="er" id="apps-e" role="alert" hidden></p>
+ <button id="apps-go">install and finish</button>
+ <details id="det"><summary>details</summary>
+  <label class="f"><span>name</span><input id="host" maxlength="63" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+  <label class="f"><span>time zone</span><input id="tz" list="zones" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+  <datalist id="zones"></datalist>
+ </details>
+</section>
+
+<section id="s-run" hidden>
+ <h1 id="run-h">setting up</h1>
+ <pre id="run-log"></pre>
+ <p class="m" id="run-n">You can leave this page: the device's screen shows the same.</p>
+ <p class="er" id="run-e" role="alert" hidden></p>
+ <button id="retry" hidden>retry</button>
+ <button class="sec" id="skip" hidden>finish without it</button>
+ <button class="sec" id="fix" hidden>change it</button>
+</section>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), wait=ms=>new Promise(r=>setTimeout(r,ms));
+// The wizard's position is on the device: the page asks for it (/api/state) and shows that step, so it can be closed,
+// reloaded or opened in another browser at any time. What was typed stays in its fields, whatever fails.
+let S=null, shown="", picked=null, choosing=false;
+async function call(path,body){
+ const o=body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)};
+ try{const c=new AbortController(),t=setTimeout(()=>c.abort(),10000);
+  const r=await fetch(path,Object.assign({credentials:"same-origin",cache:"no-store",signal:c.signal},o)),j=await r.json();
+  clearTimeout(t);$("lost").hidden=true;return j}
+ catch(e){if(!S||S.state!=="ready")$("lost").hidden=false;return null}}
+const post=async(name,body)=>await call("/api/"+name,body||{})||{ok:false,error:"no answer from the device."};
+let asked=0,got=0;
+async function refresh(){const n=++asked,s=await call("/api/state");if(s&&n>got){got=n;S=s;draw()}return s}
+// asks for the state until the device is done with something; draw() shows the result
+async function until(done){for(;;){const s=await refresh();if(s&&(!s.authenticated||done(s)))return s;await wait(700)}}
+const steps=["wifi","login","apps","finish"];
+function show(id,n){if(shown===id)return false;shown=id;
+ for(const s of document.querySelectorAll("main section"))s.hidden=s.id!=="s-"+id;
+ const st=$("st");st.hidden=!n;if(n){[...st.querySelectorAll("i")].forEach((e,i)=>e.className=i<n-1?"d":i===n-1?"c":"");$("stn").textContent=n+"/4 "+steps[n-1]}
+ window.scrollTo(0,0);return true}
+function busy(b,t){b.dataset.t=b.dataset.t||b.textContent;b.classList.add("busy");b.disabled=true;b.textContent="";
+ const sp=document.createElement("span");sp.className="sp";b.append(sp," "+t)}
+function idle(b){if(!b.classList.contains("busy"))return;b.classList.remove("busy");b.disabled=false;b.textContent=b.dataset.t}
+function say(id,t){$(id).hidden=!t;$(id).textContent=t?"! "+t:""}
+function spin(el,t){el.textContent="";const sp=document.createElement("span");sp.className="sp";el.append(sp," "+t)}
+const bars=s=>"▂▄▆█".slice(0,Math.max(1,Math.round(s/25)));
+function draw(){
+ if(!S.authenticated){show("code",0);return}
+ const first=show({wifi:"wifi",login:"login",apps:"apps",finish:"run"}[S.step],steps.indexOf(S.step)+1);
+ ({wifi:drawWifi,login:drawLogin,apps:drawApps,finish:drawRun})[S.step](first)}
+// code
+$("code-go").onclick=async()=>{const b=$("code-go");if(b.disabled)return;busy(b,"checking");const r=await post("code",{code:$("code").value.trim()});idle(b);
+ if(!r.ok){say("code-e",r.error);return}$("code").value="";await refresh()};
+$("code").oninput=()=>{say("code-e","");if($("code").value.trim().length===6)$("code-go").click()};
+// wifi
+let netsKey="";
+function drawWifi(first){const w=S.wifi,trying=w.state==="trying";
+ if(first){choosing=w.state==="trying"||w.state==="error";if(!picked&&choosing)picked={ssid:w.ssid,secure:true,back:true}}
+ const now=w.current&&!choosing;$("now").hidden=!now;$("pick").hidden=now;
+ $("now-t").textContent="✓ connected to "+w.current;
+ drawNets(w);
+ if(trying)busy($("wifi-go"),"trying "+w.ssid+"… up to a minute");else{idle($("wifi-go"));wifiCheck()}
+ $("rescan").disabled=trying||w.scanning;
+ if(w.state==="error"&&!wifiTyped)wifiError(w.error)}
+let wifiTyped=false;
+function wifiError(t){say("wifi-e",t);$("psk-f").classList.toggle("bad",!!t)}
+function drawNets(w){const n=$("nets"),key=JSON.stringify([w.scanning&&!w.networks.length,w.networks]);
+ if(key===netsKey)return;netsKey=key;const top=n.scrollTop;n.textContent="";
+ const note=t=>{const p=document.createElement("p");p.className="m";p.style.cssText="padding:.6rem .75rem;margin:0";n.append(p);return p};
+ if(w.scanning&&!w.networks.length){spin(note(),"searching…");return}
+ if(!w.networks.length)note().textContent="no network found";
+ const add=(net,label,extra)=>{const b=document.createElement("button"),a=document.createElement("span"),c=document.createElement("span");
+  b.type="button";a.className="nm";a.textContent=label;c.className="b";c.textContent=extra;b.append(a,c);b.net=net;
+  b.onclick=()=>{picked=net;wifiTyped=true;wifiError("");sel();(net.other?$("ssid"):$("psk")).focus()};n.append(b)};
+ for(const x of w.networks)add(x,x.ssid,(x.secure?"":"open ")+bars(x.signal));
+ add({ssid:"",secure:true,other:true},"other network…","");
+ if(picked&&picked.back){const m=w.networks.find(x=>x.ssid===picked.ssid);if(m)picked=m;else{$("ssid").value=picked.ssid;picked={ssid:"",secure:true,other:true}}}
+ sel();n.scrollTop=top}
+function sel(){for(const b of $("nets").querySelectorAll("button"))b.classList.toggle("sel",!!picked&&(picked.other?!!b.net.other:b.net.ssid===picked.ssid));
+ $("ssid-f").hidden=!(picked&&picked.other);$("psk-f").hidden=!!picked&&!picked.secure;wifiCheck()}
+function wifiCheck(){if($("wifi-go").classList.contains("busy"))return;
+ $("wifi-go").disabled=!picked||(picked.other?!$("ssid").value:picked.secure&&!$("psk").value)}
+$("rescan").onclick=async()=>{const r=await post("scan");if(!r.ok){wifiError(r.error);return}
+ S.wifi.networks=[];netsKey="";S.wifi.scanning=true;drawWifi();await until(s=>!s.wifi.scanning)};
+$("psk").oninput=$("ssid").oninput=()=>{wifiTyped=true;wifiError("");wifiCheck()};
+$("wifi-go").onclick=async()=>{const b=$("wifi-go");if(b.disabled)return;const o=picked.other,ssid=o?$("ssid").value:picked.ssid;
+ wifiError("");wifiTyped=true;busy(b,"trying "+ssid+"… up to a minute");
+ const r=await post("wifi",{ssid,psk:picked.secure?$("psk").value:"",hidden:!!o});
+ if(!r.ok){idle(b);wifiError(r.error);return}
+ const s=await until(s=>s.wifi.state!=="trying");wifiTyped=false;
+ if(s.authenticated&&s.step==="wifi"){drawWifi();$("psk").select()}};
+$("keep").onclick=async()=>{const r=await post("keep");if(!r.ok)choosing=true;await refresh();if(!r.ok)wifiError(r.error)};
+$("change").onclick=()=>{choosing=true;drawWifi()};
+$("wifi-back").onclick=$("login-back").onclick=$("fix").onclick=async()=>{await post("back");choosing=false;await refresh()};
+// login
+let ghSeq=0,ghOk=false;
+const how=()=>document.querySelector("input[name=how]:checked").value;
+function drawLogin(first){$("wifi-ok").textContent="✓ connected to "+S.wifi.ssid;$("login-skip").hidden=S.login.required;
+ if(!first)return;const l=S.login;
+ if(l.username&&!$("user").value){$("user").value=l.username;const h=document.querySelector("input[name=how][value="+l.how+"]");if(h)h.checked=true;
+  if(l.github)$("gh").value=l.github}
+ loginCheck();if(how()==="github")ghCheck();else if(!$("user").value)$("user").focus()}
+function loginCheck(){const u=$("user").value.trim(),uok=/^[a-z][a-z0-9_-]{0,30}$/.test(u)&&u!=="root";
+ say("login-e","");
+ $("user-e").hidden=uok||!u;$("user-e").textContent=u==="root"?'! root stays locked: choose another name (it gets sudo).':'! lower-case letters, digits, "-" and "_", starting with a letter.';$("user-f").classList.toggle("bad",!!u&&!uok);
+ $("how-q").textContent=uok?"how does "+u+" log in?":"how does this user log in?";
+ const h=how();for(const k of["password","github","key"])$("how-"+k).hidden=k!==h;
+ const kok=/^(ssh-(ed25519|rsa)|ecdsa-sha2-\S+|sk-\S+) [A-Za-z0-9+\/=]{40,}/.test($("key").value.trim());
+ $("key-s").textContent=$("key").value.trim()?(kok?"✓ looks like a public key":"! this is not a public SSH key"):"\u00a0";$("key-s").className=$("key").value.trim()?(kok?"ok":"er"):"m";
+ $("pw-h").className=$("pw").value&&$("pw").value.length<8?"er":"m";
+ $("login-go").disabled=!(uok&&(h==="password"?$("pw").value.length>=8:h==="github"?ghOk:kok))}
+async function ghCheck(){const n=$("gh").value.trim().replace(/^@/,""),me=++ghSeq,st=$("gh-s"),old=()=>me!==ghSeq||shown!=="login"||how()!=="github";
+ ghOk=false;$("gh-f").className="f";loginCheck();
+ if(!n){st.className="m";st.textContent="\u00a0";return}
+ st.className="m";spin(st,"asking GitHub…");await wait(600);if(old())return;
+ const bad=t=>{$("gh-f").className="f bad";st.className="er";st.textContent="! "+t;loginCheck()};
+ const r=await post("github",{name:n});if(old())return;if(!r.ok){bad(r.error);return}
+ let g;for(;;){const s=await refresh();if(old())return;g=s&&s.authenticated?s.github:null;
+  if(g&&g.name===n&&g.state!=="checking")break;await wait(700);if(old())return}
+ if(g.state==="ok"){ghOk=true;$("gh-f").className="f good";st.className="ok";st.textContent="✓ "+g.keys+(g.keys===1?" key":" keys")+" found for "+n;loginCheck();return}
+ bad(g.error);if(g.retry){await wait(10000);if(!old())ghCheck()}}
+$("user").oninput=loginCheck;      // the GitHub name is never guessed from the user name: someone else's keys would get in
+$("gh").oninput=ghCheck;
+for(const r of document.querySelectorAll("input[name=how]"))r.onchange=()=>{loginCheck();if(how()==="github"&&!ghOk)ghCheck()};
+$("pw").oninput=$("key").oninput=loginCheck;
+$("login-go").onclick=async()=>{const b=$("login-go"),h=how();if(b.disabled)return;busy(b,"checking");
+ const r=await post("login",{username:$("user").value.trim(),how:h,password:h==="password"?$("pw").value:"",github:h==="github"?$("gh").value.trim():"",ssh_key:h==="key"?$("key").value.trim():""});
+ idle(b);if(!r.ok){say("login-e",r.error);return}await refresh()};
+$("login-skip").onclick=async()=>{const r=await post("login",{skip:true});if(!r.ok){say("login-e",r.error);return}await refresh()};
+// apps
+let appsKey="",tzTyped=false;
+// what would be installed: the stable release, or with the tick under "advanced" a newer release candidate; nothing is
+// said of it while GitHub has not told whether there is one
+const offered=a=>!$("pre").checked||a.prerelease===null?a:a.prerelease||{}, number=r=>(r.version||"").replace(/^v/,"");
+function meta(a){if(a.installed)return"installed";const r=offered(a);return[number(r),r.size?Math.max(1,Math.round(r.size/1e6))+" MB":""].filter(x=>x).join(" · ")}
+function drawOffer(){const free=S.apps.filter(a=>!a.installed);$("adv").hidden=!free.length;
+ for(const a of S.apps)document.querySelector('[data-app="'+a.id+'"] .top span').textContent=meta(a);
+ const t=!$("pre").checked?"":free.map(a=>a.name+": "+(a.prerelease?number(a.prerelease)+", a release candidate":
+  a.prerelease===null?"no release candidate newer than "+number(a):
+  "the newest release candidate, if it is newer than the stable release")).join("\n");
+ if($("pre-n").textContent!==t)$("pre-n").textContent=t}
+$("pre").onchange=drawOffer;
+async function drawApps(first){
+ const l=S.checklist.find(x=>x.label==="login");$("login-ok").textContent=l?"✓ "+(S.login.username?l.text:"logins as before"):"";
+ const key=S.apps.map(a=>a.id+a.installed).join();
+ if(key!==appsKey){appsKey=key;const box=$("apps");box.textContent="";
+  for(const a of S.apps){const d=document.createElement("div");d.className="app";d.dataset.app=a.id;
+   d.innerHTML='<div class="top"><img alt=""><div><b></b><span></span></div></div><p class="ds"></p><label class="tick"><input type="checkbox">install <span></span></label>';
+   if(a.icon)d.querySelector("img").src="/icons/"+a.id;else{d.querySelector("img").remove();d.querySelector(".top").style.gridTemplateColumns="1fr"}
+   d.querySelector("b").textContent=a.name;d.querySelector(".ds").textContent=a.description;d.querySelector("label span").textContent=a.name;
+   const c=d.querySelector("input");c.checked=!!a.ticked;c.dataset.id=a.id;c.onchange=appsLabel;if(a.installed)d.querySelector("label").remove();box.append(d)}}
+ drawOffer();
+ if(!S.apps.length){$("apps-h").textContent="name and time zone";$("det").open=true}
+ appsLabel();
+ if(!first)return;
+ if(!$("host").value)$("host").value=S.hostname;
+ if(!$("tz").value)$("tz").value=S.timezone;
+ if(!$("zones").children.length){const zs=await call("/api/timezones")||[];for(const z of zs){const o=document.createElement("option");o.value=z;$("zones").append(o)}
+  let mine="";try{mine=Intl.DateTimeFormat().resolvedOptions().timeZone}catch(e){}
+  if(tzTyped||!zs.length)return;
+  if(zs.includes(mine)){$("tz").value=mine;return}
+  // some browsers use names that the device may not have, as Asia/Calcutta for Asia/Kolkata
+  say("apps-e","check the time zone below: the device does not know this browser's"+(mine?", "+mine:""));
+  $("det").open=true}}
+$("tz").oninput=()=>{tzTyped=true};
+function appsLabel(){const any=[...document.querySelectorAll("#apps input")].some(c=>c.checked);
+ if(!$("apps-go").classList.contains("busy"))$("apps-go").textContent=any?"install and finish":S.apps.length?"finish, only the system":"finish"}
+$("apps-go").onclick=async()=>{const b=$("apps-go");if(b.disabled)return;say("apps-e","");delete b.dataset.t;busy(b,"starting");
+ const r=await post("finish",{hostname:$("host").value.trim(),timezone:$("tz").value.trim(),apps:[...document.querySelectorAll("#apps input")].filter(c=>c.checked).map(c=>c.dataset.id),prerelease:$("pre").checked});
+ idle(b);if(!r.ok){say("apps-e",r.error);$("det").open=true;return}await refresh()};
+// run: the same lines as the device's screen
+let runKey="";
+function drawRun(){const key=JSON.stringify([S.state,S.checklist]);if(key===runKey)return;runKey=key;
+ const log=$("run-log"),put=(c,t)=>{const e=document.createElement("span");if(c)e.className=c;e.textContent=t;log.append(e);return e};log.textContent="";
+ for(const i of S.checklist){const pad="\n"+" ".repeat(14);if(log.childNodes.length)log.append("\n");
+  if(i.state==="active"){put("ac","[");put("ac sp","");put("ac","]")}
+  else put({done:"ok",error:"er"}[i.state]||"m",{done:"[✓]",error:"[!]",skipped:"[-]"}[i.state]||"[ ]");
+  put(i.state==="pending"?"m":""," "+i.label.padEnd(9)+" "+i.text);
+  if(i.detail)put("m",pad+i.detail);
+  if(i.percent!==null){const n=Math.round(i.percent/5);log.append("\n    ");put("bar","█".repeat(n));put("dim","░".repeat(20-n));log.append(" "+i.percent+"%")}
+  if(i.error)put("er","\n! "+i.error)}
+ const done=S.state==="ready",bad=S.state==="failed",n=$("run-n");
+ $("run-h").textContent=done?"ready":bad?"that did not work":"setting up";$("run-h").className=done?"done":"";
+ $("retry").hidden=!bad;$("skip").hidden=!(bad&&S.skippable);$("fix").hidden=!bad;
+ if(!bad){idle($("retry"));say("run-e","")}
+ if(done){for(const e of $("st").querySelectorAll("i"))e.className="d";n.textContent="";
+  const line=(c,t)=>{const e=document.createElement("span");if(c)e.className=c;e.textContent=t;n.append(e,document.createElement("br"))};
+  if(S.login.username){line("","log in with");line("ac","$ ssh "+S.login.username+"@"+S.hostname+".local")}
+  if(S.address)line("","address "+S.address);
+  n.append(document.createElement("br"),"This setup network turns off in a minute.")}
+ else n.textContent=bad?"What is already done stays done.":"You can leave this page: the device's screen shows the same."}
+$("retry").onclick=async()=>{const r=await post("retry");if(!r.ok)say("run-e",r.error);await refresh()};
+$("skip").onclick=async()=>{const r=await post("skip");if(!r.ok)say("run-e",r.error);await refresh()};
+// Enter does what the step's button does
+for(const[f,b]of Object.entries({code:"code-go",ssid:"wifi-go",psk:"wifi-go",user:"login-go",pw:"login-go",gh:"login-go",host:"apps-go",tz:"apps-go"}))
+ $(f).addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();$(b).click()}});
+(async()=>{for(;;){await refresh();await wait(S&&S.authenticated&&(S.step==="finish"||S.wifi.state==="trying"||S.wifi.scanning)?1000:3000)}})();
+</script></body></html>

@@ -27,7 +27,8 @@
 #define NMCLI "/usr/bin/nmcli"
 #define SYSTEMCTL "/usr/bin/systemctl"
 #define USBSETUP_SERVICE "thinksmart-usbsetup.service"
-#define USBSETUP_URL "http://172.16.42.1:8080"
+#define IP_BIN "/usr/sbin/ip"
+#define SETUP_PORT "8080"
 #ifndef LANGUAGE_PATH
 #define LANGUAGE_PATH "/etc/thinksmart/language"
 #endif
@@ -280,6 +281,55 @@ static bool usb_service_active(void)
     if (!g_spawn_sync(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL, &status, NULL))
         return false;
     return g_spawn_check_wait_status(status, NULL);
+}
+
+/* "http://IP:8080/" for every global IPv4 address, one per line, usb0 first; "" when there is none or ip is missing */
+static char *usb_setup_urls(void)
+{
+    char *argv[] = { (char *)IP_BIN, (char *)"-o", (char *)"-4", (char *)"addr", (char *)"show",
+                     (char *)"scope", (char *)"global", NULL };
+    char *output = NULL;
+    GString *urls = g_string_new(NULL);
+    GPtrArray *entries = g_ptr_array_new();
+    int status = 0;
+    if (g_spawn_sync(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, &output, NULL, &status, NULL) &&
+        g_spawn_check_wait_status(status, NULL) && output) {
+        char **lines = g_strsplit(output, "\n", -1);
+        for (char **line = lines; *line; line++) {
+            /* "2: usb0    inet 172.16.42.1/24 brd ...": fields are index:, name, inet, address/prefix, ... */
+            char *save = NULL;
+            char *index = strtok_r(*line, " \t", &save);
+            char *iface = strtok_r(NULL, " \t", &save);
+            char *kind = strtok_r(NULL, " \t", &save);
+            char *addr = strtok_r(NULL, " \t", &save);
+            char *slash;
+            if (!index || !iface || !kind || strcmp(kind, "inet") || !addr || !strcmp(iface, "lo"))
+                continue;
+            slash = strchr(addr, '/');
+            if (slash)
+                *slash = '\0';
+            char *url = g_strdup_printf("%s\thttp://%s:%s/", iface, addr, SETUP_PORT);
+            g_ptr_array_add(entries, url);
+        }
+        g_strfreev(lines);
+    }
+    g_free(output);
+    /* usb0 first, then the rest in ip's order; entries are "iface<TAB>url" */
+    for (guint pass = 0; pass < 2; pass++)
+        for (guint i = 0; i < entries->len; i++) {
+            char *entry = g_ptr_array_index(entries, i);
+            char *tab = strchr(entry, '\t');
+            bool is_usb = tab && !strcmp(entry, "usb0");
+            if ((pass == 0) == is_usb) {
+                g_string_append_len(urls, tab + 1, strlen(tab + 1));
+                g_string_append_c(urls, '\n');
+            }
+        }
+    g_ptr_array_set_free_func(entries, g_free);
+    g_ptr_array_free(entries, TRUE);
+    if (urls->len)
+        g_string_truncate(urls, urls->len - 1);
+    return g_string_free(urls, FALSE);
 }
 
 static const int timeout_values[] = { 120000, 300000, 600000, 1200000, 1800000, 3600000 };
@@ -944,16 +994,22 @@ static gboolean usb_refresh(void *data)
     SettingsApp *app = data;
     bool connected = usb_connected();
     bool active = usb_service_active();
-    bool can_control = connected && !app->usb_busy;
-    const char *state;
+    bool can_control = !app->usb_busy;
+    char *state;
 
-    if (active)
-        state = _("USB connected. Server running at http://172.16.42.1:8080.");
-    else if (connected)
-        state = _("USB connected. Server stopped.");
-    else
-        state = _("No USB host connected.");
+    if (active) {
+        char *urls = usb_setup_urls();
+        state = *urls
+            ? g_strdup_printf("%s\n%s", _("Setup server running. Open one of these addresses:"), urls)
+            : g_strdup(_("Setup server running (no address yet)."));
+        g_free(urls);
+    } else if (connected) {
+        state = g_strdup(_("USB connected. Server stopped."));
+    } else {
+        state = g_strdup(_("No USB host connected. The server can still be started for Wi-Fi or LAN access."));
+    }
     gtk_label_set_text(app->usb_state_label, state);
+    g_free(state);
     gtk_widget_set_sensitive(GTK_WIDGET(app->usb_start_button), can_control && !active);
     gtk_widget_set_sensitive(GTK_WIDGET(app->usb_stop_button), can_control && active);
     return G_SOURCE_CONTINUE;
@@ -1017,7 +1073,7 @@ static void usb_task_ready(GObject *source, GAsyncResult *result, void *data)
     if (ok && exited) {
         gtk_label_set_text(app->usb_message_label,
             task->type == USB_TASK_START
-                ? _("USB setup server started. Open http://172.16.42.1:8080 on the connected computer.")
+                ? _("USB setup server started. Its addresses are listed above.")
                 : _("USB setup server stopped."));
     } else {
         const char *fallback = task->type == USB_TASK_START
@@ -1092,7 +1148,7 @@ static GtkWidget *build_usb_page(SettingsApp *app)
     gtk_box_append(GTK_BOX(box), label_widget(_("USB setup"), true));
 
     explanation = label_widget(
-        _("Start a small HTTP server only on the direct USB link. Open http://172.16.42.1:8080 from the connected computer to configure Wi-Fi, the root password and ssh public keys. Initial setup needs no password; after completion the root password is required."), false);
+        _("Start a small HTTP server on every interface: the direct USB link, Wi-Fi and the LAN. Open one of the addresses shown above from a computer or phone to configure Wi-Fi, the root password and ssh public keys. Initial setup needs no password; after completion the root password is required."), false);
     gtk_label_set_wrap(GTK_LABEL(explanation), true);
     gtk_box_append(GTK_BOX(box), explanation);
 

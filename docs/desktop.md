@@ -207,9 +207,10 @@ written by the application itself; NetworkManager stores the resulting system co
 permissions.
 
 The USB page controls `thinksmart-usbsetup.service`. It shows whether a USB host is connected and whether the server
-is running; without a USB host the controls are disabled. **Start USB setup server** is a deliberate local action:
-the HTTP server is not enabled at boot and does not appear merely because a cable is inserted. It binds only
-`172.16.42.1:8080` on the point-to-point USB link, exits when USB disconnects, and can be stopped from the same page.
+is running; the controls work with or without a USB host. **Start USB setup server** is a deliberate local action:
+the HTTP server is not enabled at boot and does not appear merely because a cable is inserted. It binds every
+interface (`0.0.0.0:8080`) — the USB link, Wi-Fi and the LAN — and the page lists an URL for each address the
+device has. It exits when it can no longer be reached and can be stopped from the same page.
 On a clean device the first setup page is open so Wi-Fi, the root password and ssh keys can be installed. Setting a
 root password is required before completion. Completion stops the HTTP server; when it is started again later the
 browser page requires that root password even though ssh password authentication remains disabled.

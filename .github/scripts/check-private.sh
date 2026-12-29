@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
 # Fails if tracked files contain data that belongs to someone's home: private IP addresses (other than the generic
-# ranges used as defaults), MAC addresses, .home/.lan host names, tokens and private keys.
+# ranges used as defaults, and 10.42.0.1, NetworkManager's address for a shared connection, which the Wi-Fi setup
+# access point uses), MAC addresses, .home/.lan host names, tokens and private keys.
 # Extra literal patterns (your own host names, SSIDs, serial numbers...), one per line, can come from the file
 # .private-patterns (git-ignored, never committed) and from the PRIVATE_PATTERNS environment variable (in CI: a
 # repository secret), so the list itself is never published.
@@ -14,7 +15,7 @@ report() {  # report DESCRIPTION REGEX [grep options]
     local what=$1 re=$2 hits
     shift 2
     hits=$(git grep -n -I -E "$@" -e "$re" -- . ':!.github/scripts/check-private.sh' |
-        grep -v -E '192\.168\.0\.0/16|10\.0\.0\.0/8|172\.16\.0\.0/12|172\.16\.42\.[01](/24)?([^0-9.]|$)' || true)
+        grep -v -E '192\.168\.0\.0/16|10\.0\.0\.0/8|172\.16\.0\.0/12|172\.16\.42\.[01](/24)?([^0-9.]|$)|10\.42\.0\.(1|0/24)([^0-9]|$)' || true)
     if [ -n "$hits" ]; then
         echo "== $what"
         echo "$hits"

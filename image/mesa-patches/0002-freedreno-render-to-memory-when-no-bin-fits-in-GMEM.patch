@@ -1,0 +1,132 @@
+From: Andrea <26578395+m0s4ik@users.noreply.github.com>
+Subject: [PATCH] freedreno: render to memory when no bin fits in GMEM
+
+calc_nbins() adds bins until one of them fits in GMEM. A bin has a smallest
+size, 64x32 pixels on a5xx: when not even that one fits, more bins change
+nothing and the loop never ends. The process spins at 100% in
+layout_gmem(), and the program that draws hangs for good.
+
+The Adreno 506 has 136 KB of GMEM, and every buffer in it starts at a
+multiple of 16 KB. With 4x MSAA and a depth buffer, four RGBA8 color
+buffers are already too many, as are two RGBA16F or one RGBA32F; without
+MSAA, five RGBA32F. A WebGL 2 page may ask for any of these.
+
+Stop at the smallest bin, and render that framebuffer straight to system
+memory (bypass), as FD_MESA_DEBUG=sysmem does for all of them. Nothing
+changes for a framebuffer that fits: the new check only runs after a layout
+has failed, and only stops when no other layout can do better.
+
+Checked with freedreno's drm-shim as an Adreno 506, not on a device yet: of
+3000 combinations of color formats, depth formats, samples, sizes and ways
+to draw, the 1060 that hung now give the commands of FD_MESA_DEBUG=sysmem,
+the others the same commands as before.
+
+Mesa's main branch has the same loop (seen on 2026-12-25). The same remedy
+was proposed there in 2025 and closed without being merged:
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/35330
+
+---
+--- a/src/gallium/drivers/freedreno/freedreno_gmem.c
++++ b/src/gallium/drivers/freedreno/freedreno_gmem.c
+@@ -210,7 +210,8 @@ layout_gmem(struct gmem_key *key, uint32_t nbins_x, uint32_t nbins_y,
+    return total <= screen->gmemsize_bytes;
+ }
+ 
+-static void
++/* Returns false if not even the smallest bin fits in GMEM. */
++static bool
+ calc_nbins(struct gmem_key *key, struct fd_gmem_stateobj *gmem)
+ {
+    struct fd_screen *screen = gmem->screen;
+@@ -244,6 +245,10 @@ calc_nbins(struct gmem_key *key, struct fd_gmem_stateobj *gmem)
+     * constraints:
+     */
+    while (!layout_gmem(key, nbins_x, nbins_y, gmem)) {
++      /* more bins only help as long as they make the bin smaller: */
++      if (gmem->bin_w <= align_w && gmem->bin_h <= screen->info->tile_align_h)
++         return false;
++
+       if (nbins_y > nbins_x) {
+          nbins_x++;
+       } else {
+@@ -265,6 +270,8 @@ calc_nbins(struct gmem_key *key, struct fd_gmem_stateobj *gmem)
+    }
+ 
+    layout_gmem(key, nbins_x, nbins_y, gmem);
++
++   return true;
+ }
+ 
+ static struct fd_gmem_stateobj *
+@@ -282,7 +289,10 @@ gmem_stateobj_init(struct fd_screen *screen, struct gmem_key *key)
+    uint32_t tpp_x, tpp_y;
+    int tile_n[npipes];
+ 
+-   calc_nbins(key, gmem);
++   if (!calc_nbins(key, gmem)) {
++      ralloc_free(gmem);
++      return NULL;
++   }
+ 
+    DBG("using %d bins of size %dx%d", gmem->nbins_x * gmem->nbins_y,
+        gmem->bin_w, gmem->bin_h);
+@@ -597,6 +607,7 @@ gmem_key_init(struct fd_batch *batch, bool assume_zs, bool no_scis_opt)
+    return key;
+ }
+ 
++/* Returns NULL if not even the smallest bin fits in GMEM. */
+ static struct fd_gmem_stateobj *
+ lookup_gmem_state(struct fd_batch *batch, bool assume_zs, bool no_scis_opt)
+ {
+@@ -628,8 +639,14 @@ lookup_gmem_state(struct fd_batch *batch, bool assume_zs, bool no_scis_opt)
+       fd_gmem_reference(&last, NULL);
+    }
+ 
+-   entry = _mesa_hash_table_insert_pre_hashed(cache->ht, hash, key,
+-                                              gmem_stateobj_init(screen, key));
++   struct fd_gmem_stateobj *state = gmem_stateobj_init(screen, key);
++   if (!state) {
++      ralloc_free(key);
++      fd_screen_unlock(screen);
++      return NULL;
++   }
++
++   entry = _mesa_hash_table_insert_pre_hashed(cache->ht, hash, key, state);
+ 
+ found:
+    fd_gmem_reference(&gmem, entry->data);
+@@ -807,6 +824,16 @@ fd_gmem_render_tiles(struct fd_batch *batch)
+       sysmem = true;
+    }
+ 
++   /* If not even the smallest bin of this framebuffer fits in GMEM, it can
++    * only be rendered in bypass.
++    */
++   struct fd_gmem_stateobj *gmem = NULL;
++   if (!batch->nondraw && !sysmem) {
++      gmem = lookup_gmem_state(batch, false, false);
++      if (!gmem)
++         sysmem = true;
++   }
++
+    fd_reset_wfi(batch);
+ 
+    ctx->stats.batch_total++;
+@@ -831,7 +858,6 @@ fd_gmem_render_tiles(struct fd_batch *batch)
+       trace_end_render_pass(&batch->trace, batch->gmem);
+       ctx->stats.batch_sysmem++;
+    } else {
+-      struct fd_gmem_stateobj *gmem = lookup_gmem_state(batch, false, false);
+       batch->gmem_state = gmem;
+       trace_render_gmem(&batch->trace, batch->gmem, gmem->nbins_x, gmem->nbins_y,
+                         gmem->bin_w, gmem->bin_h);
+@@ -867,6 +893,9 @@ fd_gmem_estimate_bins_per_pipe(struct fd_batch *batch)
+    struct pipe_framebuffer_state *pfb = &batch->framebuffer;
+    struct fd_screen *screen = batch->ctx->screen;
+    struct fd_gmem_stateobj *gmem = lookup_gmem_state(batch, !!pfb->zsbuf.texture, true);
++   if (!gmem)
++      return 1;
++
+    unsigned nbins = gmem->maxpw * gmem->maxph;
+ 
+    fd_screen_lock(screen);

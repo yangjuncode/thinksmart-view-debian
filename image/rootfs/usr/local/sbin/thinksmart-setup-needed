@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# ExecCondition of thinksmart-setup-boot.service: exit 0 (start the Wi-Fi setup) when no NetworkManager keyfile
+# describes a Wi-Fi client network, 1 (skip) when one does. Access point profiles (mode=ap) do not count.
+# Also 0 when a setup was cut short after it saved a network and before anybody could log in (thinksmart-setup leaves
+# the file then): the device would be online with no way in.
+# Reads the keyfile directories only, so it costs a few milliseconds and does not wait for NetworkManager.
+if [ -e "${SETUP_UNFINISHED:=/var/lib/thinksmart-setup/unfinished}" ]; then
+    echo "the last setup did not get to a login: starting the Wi-Fi setup"
+    exit 0
+fi
+for d in /etc/NetworkManager/system-connections /usr/lib/NetworkManager/system-connections; do
+    for f in "$d"/*.nmconnection; do
+        [ -f "$f" ] || continue
+        if grep -Eq '^type=(wifi|802-11-wireless)[[:space:]]*$' "$f" && ! grep -Eq '^mode=ap[[:space:]]*$' "$f"; then
+            exit 1
+        fi
+    done
+done
+echo "no Wi-Fi network saved: starting the Wi-Fi setup"
+exit 0

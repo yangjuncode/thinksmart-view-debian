@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Generic images only (GENERIC=1): the image has no ssh host keys, so that no two devices share them. They are made
+# here, on the device, the first time ssh starts (and again if someone deletes them). Without keys sshd would not start.
+# ssh-keygen -A only makes the missing ones; a key left empty by a power cut during the first boot is removed first.
+[Unit]
+Description=Generate the ssh host keys of this device
+Before=ssh.service ssh.socket
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/find /etc/ssh -maxdepth 1 -name ssh_host_* -size 0 -delete
+ExecStart=/usr/bin/ssh-keygen -A
+ExecStartPost=/usr/bin/sync
+
+[Install]
+WantedBy=ssh.service
